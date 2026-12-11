@@ -10,7 +10,7 @@ tomorrow. Correctness, privacy and honesty beat features, speed and polish, in t
 
 | # | What users said | What the system guarantees | Where it's enforced |
 |---|---|---|---|
-| 1 | "A wrong answer is worse than no answer, and I need to see where each answer came from." | Answers are built **only** from retrieved passages. Every claim carries a citation, and the server checks every cited quote **verbatim** against the stored source text. Unverifiable citations are flagged, never shown as fact. If the documents don't answer the question, we say so. | `rag/answer.ts` (prompt + `verifyCitations`), UI verification badges |
+| 1 | "A wrong answer is worse than no answer, and I need to see where each answer came from." | Answers are built **only** from retrieved passages. Every claim carries a citation, and the server checks every cited quote **verbatim** against the stored source text. Unverifiable citations are flagged, never shown as fact. If the documents don't answer the question, we say so. | `rag/answer.ts` (prompt, `finalize` + `quoteInSource`), UI verification badges |
 | 2 | "My documents are private." | Every row of user content has `user_id`; **every** query filters on it in the repo layer. Another user's id gives a 404, never a 403 (no existence oracle). Content never appears in logs. Original uploads are deleted once indexed. | `repo.ts`, `lib/log.ts`, tenant-isolation tests |
 | 3 | "I upload newer versions. Answers can't come from the old one." | A document has versions; **only the current `ready` version is searchable**. When a new version is ready, the old version's chunks are deleted in the same transaction that switches the pointer. If the new version fails, the old one stays live. | `ingest/pipeline.ts`, versioning tests |
 | 4 | "Long PDFs full of tables." | Layout-aware PDF extraction rebuilds table rows and columns from glyph positions; chunks never split a table row, and repeat the table header. Scanned pages with no text layer are **reported**, not silently skipped. | `ingest/pdf.ts`, `ingest/chunk.ts` |
@@ -86,7 +86,7 @@ only the tests.
 - Never let the model see a superseded version or another user's chunk. Retrieval
   filters on `document_versions.status = 'ready'` and `user_id` in SQL, not after.
 - A citation is valid only if its quote is found, after normalisation, in the cited source.
-  Don't loosen `verifyCitations` to make a demo pass.
+  Don't loosen `quoteInSource` to make a demo pass.
 - Prefer improving extraction/chunking over prompt hacks when answers are wrong.
 
 **Code**
