@@ -18,13 +18,18 @@ store or Docker. A preflight check (`scripts/preflight.mjs`) stops with a plain-
 if Node is too old, `.env` or the key is missing, or dependencies aren't installed.
 
 ```bash
-npm test                  # API unit + integration tests, fully offline (AI_PROVIDER=fake)
+npm test                  # API + web tests, fully offline (AI_PROVIDER=fake), no key needed
 npm run typecheck         # both apps
+npm run lint              # type-aware strict ESLint (API) + Next lint (web)
 npm run build && npm start
 ```
 
+CI (`.github/workflows/ci.yml`) runs exactly that gate on every push and PR, on Node
+22.13.0 (the minimum) and 24, plus a production dependency audit. CI holds no model key.
+
 Models (all configurable in `.env`): `gemini-3.6-flash` writes answers (`gemini-3.8-flash` is stronger but needs a paid-tier quota),
-`gemini-3.5-flash-lite` rewrites follow-up questions and writes document overviews, and
+`gemini-3.5-flash-lite` rewrites follow-up questions, checks that citations support their
+claims, and writes document overviews, and
 `gemini-embedding-2` makes 768-dimension embeddings.
 
 ### Measuring answer quality
@@ -161,6 +166,13 @@ one they need to check.
   definition of done: tests and typecheck pass, *and* the changed path is exercised for real.
 - Claude Code wrote most of the code. Tests run offline against a deterministic fake AI
   provider, so they never call the real API.
+- Several Claude Code sessions worked in parallel, each owning a set of files (API, web,
+  tooling). One session acted as reviewer: it re-ran the full gate on every hand-off,
+  verified claims against the code rather than taking reports on trust, and committed in
+  focused commits that each typecheck on their own. The gate itself (strict
+  typecheck, type-aware lint, offline tests, build) is what keeps AI output honest. The
+  type-aware linter alone found two real bugs on its first run, including DOCX text
+  `&constructor;` being indexed as "function Object() { [native code] }".
 
 ### Where the AI was wrong, and how it was caught
 
