@@ -5,6 +5,11 @@
  *
  *   npm run eval                  # real Gemini, writes docs/eval.md
  *   AI_PROVIDER=fake npm run eval # harness smoke test only; writes nothing
+ *   npm run eval -- --delay=4000  # pause between questions (free-tier rate limits)
+ *
+ * A run where any question errored (quota, outage) is INVALID: it reports
+ * the errors and exits non-zero without touching docs/eval.md, because an
+ * error is not a wrong answer and must not be published as one.
  *
  * Metrics
  *   retrieval recall@k   the evidence passage was among the passages retrieved
@@ -26,6 +31,7 @@ import { retrieve } from "../rag/retrieve.js";
 import { CASES, DOCS, type GoldenCase } from "./golden.js";
 
 const K = 12;
+const DELAY_MS = Number(process.argv.find((a) => a.startsWith("--delay="))?.split("=")[1] ?? 0);
 
 async function buildPdf(pages: NonNullable<(typeof DOCS)[number]["pages"]>) {
   const pdf = await PDFDocument.create();
@@ -79,6 +85,7 @@ async function main() {
   const convByCase = new Map<string, string>();
   const results: Result[] = [];
   for (const c of CASES) {
+    if (DELAY_MS && results.length) await new Promise((r) => setTimeout(r, DELAY_MS));
     const prev = c.followUpOf ? CASES.find((x) => x.id === c.followUpOf) : undefined;
     const started = Date.now();
     const res = await post("/api/chat").send({ question: c.question, conversationId: prev ? convByCase.get(prev.id) : undefined });
@@ -106,6 +113,16 @@ async function main() {
   }
 
   await ctx.queue.close();
+  const errored = results.filter((r) => r.status === "error");
+  if (errored.length) {
+    console.error(
+      `\nRUN INVALID: ${errored.length}/${results.length} questions errored (${errored.map((r) => r.c.id).join(", ")}).` +
+        `\nErrors are provider failures (e.g. quota 429), not wrong answers, so no scores are reported and docs/eval.md is unchanged.` +
+        `\nRetry later or with --delay=4000.`,
+    );
+    process.exitCode = 1;
+    return;
+  }
   const report = render(results, cfg, fake);
   console.log("\n" + report.split("\n## Per question")[0]);
   if (fake && !process.argv.includes("--write")) {
