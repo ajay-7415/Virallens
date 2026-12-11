@@ -315,3 +315,39 @@ describe("deletion", () => {
     }
   });
 });
+
+describe("document overviews", () => {
+  it("marks the overview ready once it is written", async () => {
+    const h = makeTestApp();
+    const a = await signedInAgent(h.app, "a@example.com");
+    await upload(a, h, "a.md", "# Leave\n\nEmployees receive 25 days of annual leave.\n");
+    const cur = (await a.get("/api/documents")).body.documents[0].current;
+    expect(cur.overviewStatus).toBe("ready");
+    expect(cur.overview.summary).toBeTruthy();
+  });
+
+  it("marks the overview failed (not pending forever) when generation fails, and the document still answers", async () => {
+    const h = makeTestApp();
+    const a = await signedInAgent(h.app, "a@example.com");
+    // Ingestion's only generate call is the overview; embeddings are separate.
+    h.ai.generateHandler = () => {
+      throw new Error("overview model down");
+    };
+    await upload(a, h, "a.md", "# Leave\n\nEmployees receive 25 days of annual leave.\n");
+    h.ai.generateHandler = undefined;
+    const cur = (await a.get("/api/documents")).body.documents[0].current;
+    expect(cur).toMatchObject({ status: "ready", overview: null, overviewStatus: "failed" });
+    expect((await ask(a, "How many days of annual leave?")).body.assistantMessage.status).toBe("answered");
+  });
+
+  it("on restart, fails overviews that were interrupted mid-generation", async () => {
+    const h = makeTestApp();
+    const a = await signedInAgent(h.app, "a@example.com");
+    await upload(a, h, "a.md", "Some text.");
+    // Simulate a crash after the version went live but before its overview was saved.
+    h.ctx.db.prepare(`UPDATE document_versions SET overview = NULL, overview_status = 'pending'`).run();
+    expect((await a.get("/api/documents")).body.documents[0].current.overviewStatus).toBe("pending");
+    await h.ctx.queue.resume();
+    expect((await a.get("/api/documents")).body.documents[0].current.overviewStatus).toBe("failed");
+  });
+});

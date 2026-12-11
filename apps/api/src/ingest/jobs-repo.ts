@@ -57,11 +57,30 @@ export function setVersionStatus(
   ).run(status, fields.error ?? null, fields.pageCount ?? null, fields.warnings ? JSON.stringify(fields.warnings) : null, versionId);
 }
 
-export function setVersionOverview(db: DB, versionId: string, overview: Overview | null) {
-  // Store "no overview" as SQL NULL, not the JSON text "null".
-  db.prepare(`UPDATE document_versions SET overview = ? WHERE id = ?`).run(
-    overview ? JSON.stringify(overview) : null,
+export function setVersionOverview(db: DB, versionId: string, overview: Overview) {
+  db.prepare(`UPDATE document_versions SET overview = ?, overview_status = 'ready' WHERE id = ?`).run(
+    JSON.stringify(overview),
     versionId,
+  );
+}
+
+/** The overview won't be written: clients must stop waiting for it. */
+export function markOverviewFailed(db: DB, versionId: string) {
+  db.prepare(`UPDATE document_versions SET overview_status = 'failed' WHERE id = ? AND overview_status = 'pending'`).run(versionId);
+}
+
+/**
+ * On startup, nothing is generating overviews, so a live version still marked
+ * pending was interrupted (crash/restart) and would otherwise stay pending forever.
+ */
+export function failInterruptedOverviews(db: DB) {
+  return Number(
+    db
+      .prepare(
+        `UPDATE document_versions SET overview_status = 'failed'
+          WHERE overview_status = 'pending' AND status IN ('ready', 'superseded')`,
+      )
+      .run().changes,
   );
 }
 

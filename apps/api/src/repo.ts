@@ -80,6 +80,8 @@ const versionRow = z.object({
   warnings: jsonColumn(z.array(z.string())),
   // Older rows may hold the JSON text "null" rather than SQL NULL.
   overview: jsonColumn(overviewSchema.nullable()).nullable(),
+  /** pending = still being written (clients poll); failed = never coming (clients stop). */
+  overviewStatus: z.enum(["pending", "ready", "failed"]),
   createdAt: z.number(),
   readyAt: z.number().nullable(),
 });
@@ -88,7 +90,7 @@ export type VersionRow = z.infer<typeof versionRow>;
 const VERSION_COLS = `
   v.id, v.document_id AS documentId, v.version, v.filename, v.mime_type AS mimeType,
   v.size_bytes AS sizeBytes, v.sha256, v.status, v.error, v.page_count AS pageCount,
-  v.chunk_count AS chunkCount, v.warnings, v.overview, v.created_at AS createdAt, v.ready_at AS readyAt`;
+  v.chunk_count AS chunkCount, v.warnings, v.overview, v.overview_status AS overviewStatus, v.created_at AS createdAt, v.ready_at AS readyAt`;
 
 const documentRow = z.object({
   id: z.string(),

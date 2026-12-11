@@ -51,6 +51,8 @@ export class IngestQueue {
 
   /** Re-queue versions left unfinished by a crash/restart. */
   async resume() {
+    const interrupted = jobs.failInterruptedOverviews(this.db);
+    if (interrupted) log.warn("ingest.overviews_interrupted", { count: interrupted });
     for (const { id } of jobs.listUnfinishedVersions(this.db)) {
       try {
         await fs.access(this.stagedPath(id));
@@ -151,14 +153,19 @@ export class IngestQueue {
           const overview = await generateOverview(this.ai, job.title, jobs.sampleVersionText(this.db, versionId, 60_000));
           jobs.setVersionOverview(this.db, versionId, overview);
         } catch (err) {
+          jobs.markOverviewFailed(this.db, versionId);
           log.warn("ingest.overview_failed", { versionId, err: errClass(err) });
         }
+      } else {
+        // A newer version went live first: this one will never get an overview.
+        jobs.markOverviewFailed(this.db, versionId);
       }
     } catch (err) {
       const message = userMessageFor(err);
       log.error("ingest.failed", { versionId, err: errClass(err) });
       if (jobs.getVersionForJob(this.db, versionId)) {
         jobs.setVersionStatus(this.db, versionId, "failed", { error: message });
+        jobs.markOverviewFailed(this.db, versionId);
       }
     } finally {
       await this.cleanup(file);

@@ -24,6 +24,8 @@ export interface Version {
   chunkCount: number | null;
   warnings: string[];
   overview: Overview | null;
+  /** pending = still being written (worth polling); failed = it will never arrive. */
+  overviewStatus: "pending" | "ready" | "failed";
   createdAt: number;
   readyAt: number | null;
 }

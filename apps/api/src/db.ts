@@ -128,6 +128,18 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX message_sources_doc ON message_sources(document_id);
   `,
+  // Overviews are best-effort and generated after a version goes live, so
+  // "overview IS NULL" can mean "still writing" or "gave up". Clients poll on
+  // the former only, so the two must be told apart.
+  // pending | ready | failed
+  `
+  ALTER TABLE document_versions ADD COLUMN overview_status TEXT NOT NULL DEFAULT 'pending';
+  UPDATE document_versions SET overview_status = 'ready' WHERE overview IS NOT NULL AND overview <> 'null';
+  -- Migrations run at startup, when no overview can be in flight: any live
+  -- version still without one is never going to get it.
+  UPDATE document_versions SET overview_status = 'failed'
+   WHERE overview_status = 'pending' AND status IN ('ready', 'superseded');
+  `,
 ];
 
 export type DB = DatabaseSync;

@@ -249,8 +249,12 @@ export function DocumentsPanel({ documents, loaded, refresh, onDeleted, selected
                           </div>
                         )}
                       </>
-                    ) : cur ? (
+                    ) : cur?.overviewStatus === "pending" ? (
                       <p className="text-slate-400">Overview is being written…</p>
+                    ) : cur ? (
+                      <p className="text-slate-400">
+                        No overview for this version (it couldn&apos;t be generated). You can still ask questions about it.
+                      </p>
                     ) : null}
                     {cur && (
                       <p className="text-slate-400">
