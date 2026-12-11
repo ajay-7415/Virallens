@@ -7,7 +7,12 @@ const dev = process.env.NODE_ENV !== "production";
 const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB ?? 25);
 
 // Defence in depth for rendering model output: even if markup slipped through
-// the answer renderer, the browser may not load remote images/scripts or send data elsewhere.
+// the answer renderer, the browser may not load remote images/scripts or fetch() elsewhere.
+// Limits, stated honestly: script-src allows 'unsafe-inline' because "/" is prerendered
+// static HTML and Next's inline bootstrap scripts can only carry a nonce on dynamically
+// rendered pages. So the CSP does NOT stop injected inline script; the primary defence
+// is the answer renderer (no raw HTML, links or images; pinned by Answer.test.tsx).
+// Closing that gap means rendering "/" dynamically and adding a per-request nonce in proxy.ts.
 const csp = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ""}`,
