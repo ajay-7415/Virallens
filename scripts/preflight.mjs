@@ -6,8 +6,8 @@ const root = path.resolve(import.meta.dirname, "..");
 const problems = [];
 
 const [major, minor] = process.versions.node.split(".").map(Number);
-if (major < 22 || (major === 22 && minor < 13)) {
-  problems.push(`Node ${process.versions.node} is too old. Install Node 22.13+ (built-in SQLite is required).`);
+if (major < 22 || (major === 22 && minor < 16)) {
+  problems.push(`Node ${process.versions.node} is too old. Install Node 22.16+ (built-in SQLite with full-text search is required).`);
 }
 
 const envFile = path.join(root, ".env");

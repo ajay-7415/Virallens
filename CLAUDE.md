@@ -25,7 +25,7 @@ If a change would weaken any row above, stop and raise it. Do not "temporarily" 
 
 ```
 apps/web  (Next.js 16 App Router + Tailwind 4)   → browser UI; /api/* is rewritten to the API (same origin → simple cookie auth)
-apps/api  (Express 5 + TypeScript, Node ≥ 22.13)
+apps/api  (Express 5 + TypeScript, Node ≥ 22.16)
   src/config.ts        env parsing (zod); fails fast on a missing GEMINI_API_KEY
   src/db.ts            node:sqlite (WAL, FKs, secure_delete) + migrations; FTS5 index kept in sync by triggers
   src/repo.ts          ALL SQL lives here; every function takes userId first

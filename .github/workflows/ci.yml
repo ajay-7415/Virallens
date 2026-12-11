@@ -22,9 +22,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 22.13.0 is the engines floor (first release with unflagged node:sqlite);
+        # 22.16.0 is the engines floor: node:sqlite before it ships without FTS5;
         # 24.x is what we develop on (.nvmrc).
-        node: ["22.13.0", "24.x"]
+        node: ["22.16.0", "24.x"]
     env:
       # Tests never call the real model. No secret is configured, on purpose.
       AI_PROVIDER: fake

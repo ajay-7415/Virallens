@@ -13,7 +13,7 @@ cp .env.example .env      # set GEMINI_API_KEY (https://aistudio.google.com/apik
 npm run dev               # API on :4000, web on :3000 → open http://localhost:3000
 ```
 
-Needs Node ≥ 22.13 (for the built-in `node:sqlite`). There's no database server, vector
+Needs Node ≥ 22.16 (for the built-in `node:sqlite` with FTS5). There's no database server, vector
 store or Docker. A preflight check (`scripts/preflight.mjs`) stops with a plain-English fix
 if Node is too old, `.env` or the key is missing, or dependencies aren't installed.
 
@@ -25,7 +25,7 @@ npm run build && npm start
 ```
 
 CI (`.github/workflows/ci.yml`) runs exactly that gate on every push and PR, on Node
-22.13.0 (the minimum) and 24, plus a production dependency audit. CI holds no model key.
+22.16.0 (the minimum) and 24, plus a production dependency audit. CI holds no model key.
 
 Models (all configurable in `.env`): `gemini-3.6-flash` writes answers (`gemini-3.8-flash` is stronger but needs a paid-tier quota),
 `gemini-3.5-flash-lite` rewrites follow-up questions, checks that citations support their
