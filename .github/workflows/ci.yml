@@ -1,0 +1,65 @@
+name: CI
+
+# Every push and PR must pass the same gate CLAUDE.md asks of a human:
+# typecheck, lint, tests (offline, AI_PROVIDER=fake) and a production build.
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22.13.0 is the engines floor (first release with unflagged node:sqlite);
+        # 24.x is what we develop on (.nvmrc).
+        node: ["22.13.0", "24.x"]
+    env:
+      # Tests never call the real model. No secret is configured, on purpose.
+      AI_PROVIDER: fake
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install (lockfile must be in sync)
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      # Production dependencies only; fail on high or critical advisories.
+      - run: npm audit --omit=dev --audit-level=high

@@ -1,0 +1,20 @@
+version: 2
+updates:
+  # Weekly, with minor/patch bumps grouped into one PR so updates stay reviewable.
+  # Majors arrive one PR each: they need a human decision (e.g. TypeScript 7, Next 17).
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
