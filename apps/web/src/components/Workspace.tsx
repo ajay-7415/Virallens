@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { ApiError, api } from "@/lib/api";
+import { readUrlChat, setUrlChat, subscribeUrlChat } from "@/lib/chat-url";
 import type { ConversationSummary, DocumentSummary, Message, User } from "@/lib/types";
 import { Answer } from "./Answer";
 import { DocumentsPanel } from "./DocumentsPanel";
@@ -11,10 +12,24 @@ export function Workspace({ user, onSignedOut }: { user: User; onSignedOut: () =
   const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [docsLoaded, setDocsLoaded] = useState(false);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
-  const [conversationId, setConversationId] = useState<string | undefined>();
+  const [conversationId, setConversationIdState] = useState<string | undefined>();
+  // Mirror for async code and the URL effect, which must see the latest value synchronously.
+  const shownChat = useRef<string | undefined>(undefined);
+  const setConversationId = (id: string | undefined) => {
+    shownChat.current = id;
+    setConversationIdState(id);
+  };
   const [messages, setMessages] = useState<Message[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [asking, setAsking] = useState(false);
+  // Which chat is on screen, as a sequence number bumped on every navigation.
+  // Async results (opening a chat, an answer arriving) are applied only if the
+  // user is still looking at the chat they were for; otherwise one chat's
+  // messages would land in another. The ref is for async code, the state for rendering.
+  const viewRef = useRef(0);
+  const [view, setView] = useState(0);
+  // The view a question was asked from, while it's in flight. One question at a time.
+  const [askingView, setAskingView] = useState<number | null>(null);
+  const asking = askingView !== null;
   const [draft, setDraft] = useState("");
   const [loadingConv, setLoadingConv] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -37,24 +52,20 @@ export function Workspace({ user, onSignedOut }: { user: User; onSignedOut: () =
     }
   }, []);
 
-  useEffect(() => {
-    let live = true;
-    Promise.all([api.documents(), api.conversations()])
-      .then(([d, c]) => {
-        if (!live) return;
-        setDocuments(d.documents);
-        setConversations(c.conversations);
-        setDocsLoaded(true);
-      })
-      .catch((e) => e instanceof ApiError && e.status === 401 && onSignedOut());
-    return () => {
-      live = false;
-    };
-  }, [onSignedOut]);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+  const errorTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  function alertInline(msg: string) {
+    setInlineError(msg);
+    // Restart the timer so an older error's timeout can't hide a newer error early.
+    clearTimeout(errorTimer.current);
+    errorTimer.current = setTimeout(() => setInlineError(null), 6000);
+  }
+  useEffect(() => () => clearTimeout(errorTimer.current), []);
 
   // Poll while anything is processing or an overview is still being written.
+  // Overviews are best-effort: a failed one must stop the polling, not extend it forever.
   const busy = documents.some(
-    (d) => (d.pending && ["queued", "processing"].includes(d.pending.status)) || (d.current && !d.current.overview),
+    (d) => (d.pending && ["queued", "processing"].includes(d.pending.status)) || d.current?.overviewStatus === "pending",
   );
   useEffect(() => {
     if (!busy) return;
@@ -64,60 +75,122 @@ export function Workspace({ user, onSignedOut }: { user: User; onSignedOut: () =
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages.length, asking]);
+  }, [messages.length, askingView]);
 
 
+  /** Start showing a different chat; returns the new view number. */
+  function navigate() {
+    viewRef.current += 1;
+    setView(viewRef.current);
+    return viewRef.current;
+  }
+
+  /**
+   * quiet: reload the chat already on screen (e.g. after a deletion redacted
+   * answers) without a spinner and without counting as navigation.
+   */
   async function openConversation(id: string, quiet = false) {
-    if (!quiet) setLoadingConv(true);
+    const v = quiet ? viewRef.current : navigate();
+    if (!quiet) {
+      setConversationId(id);
+      setMessages([]);
+      setLoadingConv(true);
+      setSidebarOpen(false);
+    }
     try {
       const { conversation } = await api.conversation(id);
-      setConversationId(id);
-      setMessages(conversation.messages);
-      setSidebarOpen(false);
-    } catch {
+      if (viewRef.current !== v) return; // the user has moved on; a newer navigation owns the screen
+      setMessages((m) => {
+        // A question answered while this reload was in flight is already on screen: keep it.
+        const known = new Set(conversation.messages.map((x) => x.id));
+        return [...conversation.messages, ...m.filter((x) => !known.has(x.id) && !x.pending)];
+      });
+    } catch (e) {
+      if (viewRef.current !== v) return;
+      if (e instanceof ApiError && e.status === 401) return onSignedOut();
       setConversationId(undefined);
       setMessages([]);
+      setUrlChat(undefined, "replace"); // don't leave a dead chat id in the URL (or in a bookmark's next refresh)
+      alertInline(e instanceof ApiError && e.status === 404 ? "That chat no longer exists." : "Couldn't open that chat.");
+      void refreshConvs();
     } finally {
-      setLoadingConv(false);
+      if (viewRef.current === v) setLoadingConv(false);
     }
   }
 
-  function newChat() {
+  function showNewChat() {
+    navigate();
     setConversationId(undefined);
     setMessages([]);
+    setLoadingConv(false);
+  }
+
+  // The URL decides which chat is open. Clicks, back/forward and refresh all
+  // change the URL; the screen follows it.
+  const followUrl = useEffectEvent(() => {
+    const id = readUrlChat();
+    if (id === shownChat.current) return; // already showing it (e.g. a new chat just got its id)
+    if (id) void openConversation(id);
+    else showNewChat();
+  });
+  useEffect(() => subscribeUrlChat(() => followUrl()), []);
+
+  useEffect(() => {
+    let live = true;
+    Promise.all([api.documents(), api.conversations()])
+      .then(([d, c]) => {
+        if (!live) return;
+        setDocuments(d.documents);
+        setConversations(c.conversations);
+        setDocsLoaded(true);
+        followUrl(); // a refresh or bookmark lands on the chat in the URL
+      })
+      .catch((e) => e instanceof ApiError && e.status === 401 && onSignedOut());
+    return () => {
+      live = false;
+    };
+  }, [onSignedOut]);
+
+  function goToChat(id: string | undefined) {
     setSidebarOpen(false);
+    setUrlChat(id, "push");
   }
 
   async function ask(question: string) {
     const q = question.trim();
     if (!q || asking) return;
+    const v = viewRef.current;
     setDraft("");
-    setAsking(true);
+    setAskingView(v);
     const optimistic: Message = { id: "tmp", role: "user", content: q, status: null, citations: [], createdAt: 0, pending: true };
     setMessages((m) => [...m, optimistic]);
     try {
       const res = await api.ask(q, conversationId, [...scope]);
-      setConversationId(res.conversationId);
-      setMessages((m) => [...m.filter((x) => x.id !== "tmp"), res.userMessage, res.assistantMessage]);
+      // Saved server-side either way; if the user switched chats meanwhile it shows up when they come back.
+      if (viewRef.current === v) {
+        setConversationId(res.conversationId);
+        setUrlChat(res.conversationId, "replace"); // a new chat now has an address
+        const fresh = new Set([res.userMessage.id, res.assistantMessage.id]);
+        setMessages((m) => [...m.filter((x) => x.id !== "tmp" && !fresh.has(x.id)), res.userMessage, res.assistantMessage]);
+      }
       void refreshConvs();
     } catch (e) {
-      setMessages((m) => m.filter((x) => x.id !== "tmp"));
-      setDraft(q);
-      alertInline(e instanceof ApiError ? e.message : "Couldn't send your question.");
+      const msg = e instanceof ApiError ? e.message : "Couldn't send your question.";
+      if (viewRef.current === v) {
+        setMessages((m) => m.filter((x) => x.id !== "tmp"));
+        setDraft(q);
+        alertInline(msg);
+      } else {
+        alertInline(`Your question in another chat wasn't answered: ${msg}`);
+      }
     } finally {
-      setAsking(false);
+      setAskingView(null);
     }
-  }
-
-  const [inlineError, setInlineError] = useState<string | null>(null);
-  function alertInline(msg: string) {
-    setInlineError(msg);
-    setTimeout(() => setInlineError(null), 6000);
   }
 
   async function deleteConversation(id: string) {
     await api.deleteConversation(id).catch(() => undefined);
-    if (id === conversationId) newChat();
+    if (id === conversationId) setUrlChat(undefined, "replace"); // the deleted chat shouldn't stay reachable via the URL
     void refreshConvs();
   }
 
@@ -146,7 +219,7 @@ export function Workspace({ user, onSignedOut }: { user: User; onSignedOut: () =
           <div className="flex items-center gap-2 font-semibold text-slate-900">
             <Icon name="layers" className="size-5 text-indigo-600" /> DocLens
           </div>
-          <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={newChat}>
+          <Button variant="secondary" className="px-2.5 py-1.5 text-xs" onClick={() => goToChat(undefined)}>
             <Icon name="chat" className="size-3.5" /> New chat
           </Button>
         </div>
@@ -177,7 +250,8 @@ export function Workspace({ user, onSignedOut }: { user: User; onSignedOut: () =
               <li key={c.id} className="group flex items-center">
                 <button
                   type="button"
-                  onClick={() => void openConversation(c.id)}
+                  onClick={() => goToChat(c.id)}
+                  aria-current={c.id === conversationId ? "page" : undefined}
                   className={cx(
                     "min-w-0 flex-1 truncate rounded-md px-2 py-1.5 text-left text-sm",
                     c.id === conversationId ? "bg-indigo-50 font-medium text-indigo-800" : "text-slate-700 hover:bg-slate-100",
@@ -250,7 +324,7 @@ export function Workspace({ user, onSignedOut }: { user: User; onSignedOut: () =
                     </div>
                   ),
                 )}
-                {asking && (
+                {askingView === view && (
                   <div className="flex items-center gap-2 rounded-2xl border border-slate-200 px-5 py-4 text-sm text-slate-500">
                     <Spinner /> Searching your documents and checking every quote…
                   </div>
@@ -290,7 +364,13 @@ export function Workspace({ user, onSignedOut }: { user: User; onSignedOut: () =
                 disabled={!searchable.length}
                 className="max-h-40 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-sm outline-none [field-sizing:content] disabled:cursor-not-allowed"
               />
-              <Button type="submit" disabled={asking || !draft.trim() || !searchable.length} aria-label="Ask" className="size-10 rounded-xl p-0">
+              <Button
+                type="submit"
+                disabled={asking || !draft.trim() || !searchable.length}
+                aria-label="Ask"
+                title={asking && askingView !== view ? "Waiting for the answer to your question in another chat" : undefined}
+                className="size-10 rounded-xl p-0"
+              >
                 {asking ? <Spinner /> : <Icon name="send" />}
               </Button>
             </div>
