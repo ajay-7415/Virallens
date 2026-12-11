@@ -5,8 +5,9 @@ import { ApiError, api } from "@/lib/api";
 import type { User } from "@/lib/types";
 import { Button, Icon, Spinner } from "./ui";
 
-export function AuthScreen({ onAuthed }: { onAuthed: (u: User) => void }) {
-  const [mode, setMode] = useState<"login" | "signup">("signup");
+export function AuthScreen({ onAuthed, notice }: { onAuthed: (u: User) => void; notice?: string | null }) {
+  // Someone whose session just ended already has an account.
+  const [mode, setMode] = useState<"login" | "signup">(notice ? "login" : "signup");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +67,11 @@ export function AuthScreen({ onAuthed }: { onAuthed: (u: User) => void }) {
               {mode === "signup" ? "Upload documents and start asking in under a minute." : "Sign in to your documents."}
             </p>
           </div>
+          {notice && (
+            <p role="status" className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+              {notice}
+            </p>
+          )}
           <label className="block">
             <span className="text-sm font-medium text-slate-700">Email</span>
             <input

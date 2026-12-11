@@ -11,6 +11,19 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Called when a request comes back 401: the session expired or was revoked.
+ * Set once by the app root, so every caller signs the user out the same way
+ * instead of each component remembering to check.
+ */
+let onUnauthorized: (() => void) | undefined;
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn;
+  return () => {
+    if (onUnauthorized === fn) onUnauthorized = undefined;
+  };
+}
+
 async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
   const isForm = typeof FormData !== "undefined" && body instanceof FormData;
   let res: Response;
@@ -31,6 +44,11 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const e = data?.error;
+    // Under /api/auth/ a 401 means "wrong password" (login, account deletion), not an expired session.
+    if (res.status === 401 && !url.startsWith("/api/auth/")) onUnauthorized?.();
+    // The API always answers errors with {error: {code, message}}. A 5xx without
+    // that envelope came from the Next.js proxy in front of it: the API is down.
+    if (!e && res.status >= 500) throw new ApiError(0, "Can't reach the server. Check that it's running and try again.", "network");
     throw new ApiError(res.status, e?.message ?? `Request failed (${res.status}).`, e?.code ?? "error", e?.details);
   }
   return data as T;
