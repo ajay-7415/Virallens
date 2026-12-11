@@ -1,26 +1,24 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+/* Typography for model answers (rendered via react-markdown, never raw HTML). */
+.prose-answer {
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  color: var(--color-slate-800);
 }
-
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
-}
+.prose-answer > * + * { margin-top: 0.75em; }
+.prose-answer strong { font-weight: 600; color: var(--color-slate-900); }
+.prose-answer ul { list-style: disc; padding-left: 1.25rem; }
+.prose-answer ol { list-style: decimal; padding-left: 1.25rem; }
+.prose-answer li + li { margin-top: 0.25em; }
+.prose-answer h1, .prose-answer h2, .prose-answer h3 { font-weight: 600; color: var(--color-slate-900); }
+.prose-answer code { font-family: var(--font-mono); font-size: 0.85em; background: var(--color-slate-100); padding: 0.1em 0.3em; border-radius: 0.25rem; }
+.prose-answer table { border-collapse: collapse; }
+.prose-answer th, .prose-answer td { border: 1px solid var(--color-slate-200); padding: 0.35rem 0.6rem; text-align: left; }
+.prose-answer th { background: var(--color-slate-50); font-weight: 600; }
+.prose-answer blockquote { border-left: 3px solid var(--color-slate-200); padding-left: 0.75rem; color: var(--color-slate-600); }
