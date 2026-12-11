@@ -73,6 +73,8 @@ only the tests.
 **Security and privacy (non-negotiable)**
 - Every repo function takes `userId` as its first argument and puts it in the `WHERE`
   clause. Never fetch by id and then check the owner. Filter in SQL.
+  Exception: `ingest/jobs-repo.ts` holds system-scope queue functions keyed by versionId;
+  only `ingest/pipeline.ts` may import it (a test enforces this).
 - Never log document text, chunk text, questions, answers or emails. Log ids, counts, timings, error classes.
 - Never render model output as HTML. No `dangerouslySetInnerHTML`. Answers render
   through the restricted markdown renderer (no links, no images: exfiltration vectors).
@@ -93,7 +95,7 @@ only the tests.
 **Code**
 - TypeScript strict, `noUncheckedIndexedAccess`. No `any`; `unknown` + zod at boundaries.
 - Validate every request body/query with zod in the route; return `{error: {code, message}}`.
-- All SQL in `repo.ts`. Multi-statement writes go through `tx()`.
+- All SQL in `repo.ts` (plus the queue's `ingest/jobs-repo.ts`, above). Multi-statement writes go through `tx()`.
 - Long work (ingestion) runs in the queue, never inside a request handler.
 - Errors shown to users are written for users ("This PDF has no text layer…"), not stack traces.
 - Small, focused commits with imperative messages that explain *why*.
