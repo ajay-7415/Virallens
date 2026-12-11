@@ -27,6 +27,17 @@ Models (all configurable in `.env`): `gemini-3.8-flash` writes answers,
 `gemini-3.5-flash-lite` rewrites follow-up questions and writes document overviews, and
 `gemini-embedding-2` makes 768-dimension embeddings.
 
+### Measuring answer quality
+
+```bash
+npm run eval              # real Gemini; golden set of 19 questions → docs/eval.md
+```
+
+Kept out of `npm test` because it calls the real model. It checks retrieval recall@12,
+answer accuracy on key facts, correct refusals for questions the documents can't answer,
+the citation-verified rate, and leaks of stale-version or prompt-injected content. See
+[`docs/eval.md`](docs/eval.md).
+
 ## How it works
 
 ```

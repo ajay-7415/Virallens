@@ -3,15 +3,21 @@
   "private": true,
   "version": "0.1.0",
   "description": "Chat with your own documents: private, versioned, cited RAG.",
-  "workspaces": ["apps/api", "apps/web"],
-  "engines": { "node": ">=22.13" },
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "dev": "node scripts/preflight.mjs && concurrently -k -n api,web -c blue,magenta \"npm:dev -w apps/api\" \"npm:dev -w apps/web\"",
     "build": "npm run build -w apps/api && npm run build -w apps/web",
     "start": "node scripts/preflight.mjs && concurrently -k -n api,web -c blue,magenta \"npm:start -w apps/api\" \"npm:start -w apps/web\"",
     "test": "npm test -w apps/api",
     "typecheck": "npm run typecheck -w apps/api && npx -w apps/web tsc --noEmit",
-    "lint": "npm run lint -w apps/web"
+    "lint": "npm run lint -w apps/web",
+    "eval": "npm run eval -w apps/api"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"
