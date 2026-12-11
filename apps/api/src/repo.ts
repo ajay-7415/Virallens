@@ -501,3 +501,18 @@ export function addMessageSources(db: DB, userId: string, messageId: string, doc
   const src = db.prepare(`INSERT OR IGNORE INTO message_sources (message_id, document_id, user_id) VALUES (?, ?, ?)`);
   for (const d of new Set(documentIds)) src.run(messageId, d, userId);
 }
+
+/** The full stored passage behind a citation, if it still exists (old versions' chunks are deleted). */
+export function getPassage(db: DB, userId: string, documentId: string, chunkId: number) {
+  const row = db
+    .prepare(
+      `SELECT c.id, c.text, c.heading, c.page_start AS pageStart, c.page_end AS pageEnd, v.version,
+              (d.current_version_id = c.version_id) AS isCurrent, d.title
+         FROM chunks c JOIN document_versions v ON v.id = c.version_id JOIN documents d ON d.id = c.document_id
+        WHERE c.id = ? AND c.document_id = ? AND c.user_id = ?`,
+    )
+    .get(chunkId, documentId, userId) as
+    | { id: number; text: string; heading: string; pageStart: number | null; pageEnd: number | null; version: number; isCurrent: number; title: string }
+    | undefined;
+  return row ? { ...row, isCurrent: !!row.isCurrent } : null;
+}

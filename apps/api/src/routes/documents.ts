@@ -1,6 +1,6 @@
 import { Router } from "express";
 import multer from "multer";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { requireUser, uid } from "../auth/sessions.js";
 import type { Ctx } from "../context.js";
@@ -41,6 +41,20 @@ export function documentRoutes(ctx: Ctx) {
     const doc = repo.getDocument(ctx.db, uid(req), req.params.id);
     if (!doc) throw notFound("Document not found");
     res.json({ document: doc });
+  });
+
+  r.get("/:id/passages/:chunkId", (req, res) => {
+    const chunkId = Number(req.params.chunkId);
+    if (!Number.isInteger(chunkId)) throw notFound("Passage not found");
+    const passage = repo.getPassage(ctx.db, uid(req), req.params.id, chunkId);
+    if (!passage) {
+      throw notFound(
+        repo.getDocument(ctx.db, uid(req), req.params.id)
+          ? "This passage came from a version of the document that has since been replaced."
+          : "This document has been deleted.",
+      );
+    }
+    res.json({ passage });
   });
 
   /**

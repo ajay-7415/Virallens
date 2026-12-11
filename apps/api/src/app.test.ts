@@ -82,6 +82,14 @@ describe("upload → ask → cited answer", () => {
 
     const conv = (await a.get(`/api/conversations/${res.body.conversationId}`)).body.conversation;
     expect(conv.messages.map((x: { role: string }) => x.role)).toEqual(["user", "assistant"]);
+
+    // The full passage behind a citation can be opened, by its owner only.
+    const c = m.citations[0];
+    const passage = (await a.get(`/api/documents/${c.documentId}/passages/${c.chunkId}`)).body.passage;
+    expect(passage).toMatchObject({ isCurrent: true, version: 1 });
+    expect(passage.text).toContain("25 days of annual leave");
+    const b = await signedInAgent(h.app, "b@example.com");
+    expect((await b.get(`/api/documents/${c.documentId}/passages/${c.chunkId}`)).status).toBe(404);
   });
 
   it("says so (without calling the model) when there are no documents", async () => {
@@ -251,8 +259,8 @@ describe("versioning", () => {
     const v2 = repo.addVersion(h.ctx.db, userId, id, { filename: "f", mimeType: "text/plain", sizeBytes: 1, sha256: "x2" })!;
     const v3 = repo.addVersion(h.ctx.db, userId, id, { filename: "f", mimeType: "text/plain", sizeBytes: 1, sha256: "x3" })!;
     const chunk = (t: string) => [{ ord: 0, pageStart: null, pageEnd: null, heading: "", text: t, flagged: false, embedding: new Float32Array(256) }];
-    expect(repo.activateVersion(h.ctx.db, { userId, documentId: id, ...v3 }, chunk("Version three text."))).toBe(true);
-    expect(repo.activateVersion(h.ctx.db, { userId, documentId: id, ...v2 }, chunk("Version two text."))).toBe(false);
+    expect(repo.activateVersion(h.ctx.db, { userId, ...v3, documentId: id }, chunk("Version three text."))).toBe(true);
+    expect(repo.activateVersion(h.ctx.db, { userId, ...v2, documentId: id }, chunk("Version two text."))).toBe(false);
     const text = allStoredText(h);
     expect(text).toContain("Version three");
     expect(text).not.toContain("Version two");
