@@ -58,6 +58,9 @@ export function createApp(ctx: Ctx) {
     if (err instanceof HttpError) {
       return res.status(err.status).json({ error: { code: err.code, message: err.message, details: err.details } });
     }
+    if ((err as Error).message === "Request aborted") {
+      return res.status(400).json({ error: { code: "aborted", message: "The upload was interrupted. Please try again." } });
+    }
     if ((err as { type?: string }).type === "entity.parse.failed") {
       return res.status(400).json({ error: { code: "bad_json", message: "Malformed JSON." } });
     }

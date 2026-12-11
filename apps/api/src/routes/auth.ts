@@ -1,5 +1,5 @@
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { dummyHash, hashPassword, verifyPassword } from "../auth/password.js";
 import { SESSION_COOKIE, createSession, destroySession, requireUser, setSessionCookie, uid } from "../auth/sessions.js";
