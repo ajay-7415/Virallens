@@ -22,6 +22,8 @@ interface Line {
   y: number;
   h: number;
   cells: string[];
+  /** In the top or bottom 8% of the page: where running headers/footers live. */
+  edge: boolean;
 }
 
 // pdfjs is ESM-only and heavy; load it lazily once.
@@ -30,13 +32,10 @@ const pdfjs = () => (pdfjsP ??= import("pdfjs-dist/legacy/build/pdf.mjs"));
 
 export async function extractPdf(data: Uint8Array): Promise<Extracted> {
   const lib = await pdfjs();
-  const doc = await lib.getDocument({
-    data,
-    isEvalSupported: false, // never evaluate code from an untrusted PDF
-    disableFontFace: true,
-    useSystemFonts: false,
-    verbosity: 0,
-  }).promise;
+  // pdf.js v6 no longer evaluates font code (the old isEvalSupported switch is gone); we also
+  // skip system fonts, and only ever read text content (nothing renders, no scripts run).
+  const task = lib.getDocument({ data, useSystemFonts: false, stopAtErrors: false, verbosity: 0 });
+  const doc = await task.promise;
 
   const pages: Line[][] = [];
   try {
@@ -49,11 +48,12 @@ export async function extractPdf(data: Uint8Array): Promise<Extracted> {
         const [, , , d, e, f] = it.transform as number[];
         items.push({ str: it.str, x: e!, y: f!, w: it.width, h: Math.abs(it.height || d!) || 10 });
       }
-      pages.push(buildLines(items));
+      const [, y0 = 0, , y1 = 792] = page.view;
+      pages.push(buildLines(items, y0, y1));
       page.cleanup();
     }
   } finally {
-    await doc.destroy();
+    await task.destroy();
   }
 
   const warnings: string[] = [];
@@ -72,13 +72,14 @@ export async function extractPdf(data: Uint8Array): Promise<Extracted> {
   const bodyHeight = medianLineHeight(pages);
   const blocks: Block[] = [];
   pages.forEach((lines, i) => {
-    const kept = lines.filter((l) => !boilerplate.has(lineKey(l)));
+    const kept = lines.filter((l) => !(l.edge && boilerplate.has(lineKey(l))));
     blocks.push(...linesToBlocks(kept, i + 1, bodyHeight));
   });
   return { blocks, pageCount: pages.length, warnings };
 }
 
-function buildLines(items: Item[]): Line[] {
+function buildLines(items: Item[], pageBottom: number, pageTop: number): Line[] {
+  const band = (pageTop - pageBottom) * 0.08;
   // Top-to-bottom (PDF y grows upward), then left-to-right.
   items.sort((a, b) => b.y - a.y || a.x - b.x);
   const rows: Item[][] = [];
@@ -108,10 +109,12 @@ function buildLines(items: Item[]): Line[] {
       prev = it;
     }
     cells.push(collapseWs(cur));
+    const y = row[0]!.y;
     return {
-      y: row[0]!.y,
+      y,
       h: Math.max(...row.map((r) => r.h)),
       cells: cells.filter(Boolean),
+      edge: y > pageTop - band || y < pageBottom + band,
     };
   });
 }
@@ -185,13 +188,18 @@ function looksLikeTextColumns(rows: string[][]): boolean {
 
 const lineKey = (l: Line) => l.cells.join(" ").replace(/\d+/g, "#").toLowerCase();
 
-/** Running headers/footers ("Page 3 of 40", "ACME Confidential") repeated on most pages are noise for retrieval. */
+/**
+ * Running headers/footers ("Page 3 of 40", "ACME Confidential") repeated on
+ * most pages are noise for retrieval. Only lines physically in the top/bottom
+ * band are candidates, and only those are removed, so body text that happens
+ * to repeat (or a short page whose every line is "first or last") is kept.
+ */
 function findRepeatedHeadersFooters(pages: Line[][]): Set<string> {
   const out = new Set<string>();
   if (pages.length < 4) return out;
   const counts = new Map<string, number>();
   for (const lines of pages) {
-    const edge = new Set([...lines.slice(0, 2), ...lines.slice(-2)].map(lineKey));
+    const edge = new Set(lines.filter((l) => l.edge).map(lineKey));
     for (const k of edge) counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   for (const [k, n] of counts) if (n >= pages.length * 0.6 && k.length < 120) out.add(k);
