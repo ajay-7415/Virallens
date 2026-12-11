@@ -46,17 +46,24 @@ export class ExtractPool {
   private queue: Task[] = [];
   private nextId = 1;
   private closed = false;
-  private readonly entry: URL;
-  private readonly execArgv: string[];
+  private readonly newWorker: () => Worker;
 
   constructor(
     private size = Math.max(1, Math.min(4, os.availableParallelism() - 1)),
     private timeoutMs = 120_000,
   ) {
-    // In dev/test the source is TypeScript: let the worker load it through tsx.
     const isTs = import.meta.url.endsWith(".ts");
-    this.entry = new URL(`./extract-worker.${isTs ? "ts" : "js"}`, import.meta.url);
-    this.execArgv = isTs ? ["--import", "tsx"] : [];
+    const entry = new URL(`./extract-worker.${isTs ? "ts" : "js"}`, import.meta.url);
+    if (!isTs) {
+      this.newWorker = () => new Worker(entry);
+      return;
+    }
+    // In dev/test the source is TypeScript. `execArgv: ["--import", "tsx"]`
+    // is silently ignored by worker threads on Node 22 (it only works on 24+),
+    // so register tsx from inside the worker before importing the entry.
+    const tsxApi = import.meta.resolve("tsx/esm/api");
+    const boot = `import(${JSON.stringify(tsxApi)}).then((m) => { m.register(); return import(${JSON.stringify(entry.href)}); });`;
+    this.newWorker = () => new Worker(boot, { eval: true });
   }
 
   run(kind: Kind, data: Buffer): Promise<ExtractResult> {
@@ -75,7 +82,7 @@ export class ExtractPool {
   }
 
   private spawn(): Slot {
-    const slot: Slot = { worker: new Worker(this.entry, { execArgv: this.execArgv }), task: null, timer: null };
+    const slot: Slot = { worker: this.newWorker(), task: null, timer: null };
     slot.worker.unref();
     slot.worker.on("message", (msg: WorkerReply) => {
       const t = slot.task;
