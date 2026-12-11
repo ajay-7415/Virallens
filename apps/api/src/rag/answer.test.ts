@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildPrompt, finalize, quoteInSource } from "./answer.js";
+import { buildPrompt, finalize, markUncited, quoteInSource } from "./answer.js";
 import { toFtsQuery } from "./retrieve.js";
 import type { Retrieved } from "./retrieve.js";
 
@@ -99,6 +99,28 @@ describe("finalize", () => {
   it("keeps not_found as not_found", () => {
     const r = finalize({ status: "not_found", answer: "Your documents don't say.", citations: [] }, passages);
     expect(r.status).toBe("not_found");
+  });
+});
+
+describe("markUncited", () => {
+  it("flags substantive sentences that carry no citation", () => {
+    const out = markUncited(
+      "Annual leave is 25 days [1]. Unused leave is paid out at the end of each year. Yes.\nKey terms:\n- Sick leave is ten days per year [2]\n- Carry-over is capped at five days per year\n| a | b |",
+    );
+    expect(out).toBe(
+      "Annual leave is 25 days [1]. Unused leave is paid out at the end of each year. [?] Yes.\nKey terms:\n- Sick leave is ten days per year [2]\n- Carry-over is capped at five days per year [?]\n| a | b |",
+    );
+  });
+
+  it("is applied by finalize except for not_found answers", () => {
+    const passages = [passage(1, "Annual leave is 25 days.")];
+    const answered = finalize(
+      { status: "answered", answer: "Annual leave is 25 days [1]. Contractors get double that amount.", citations: [{ id: 1, source: "S1", quote: "Annual leave is 25 days." }] },
+      passages,
+    );
+    expect(answered.answer).toContain("Contractors get double that amount. [?]");
+    const nf = finalize({ status: "not_found", answer: "Your documents don't mention contractor leave at all.", citations: [] }, passages);
+    expect(nf.answer).not.toContain("[?]");
   });
 });
 

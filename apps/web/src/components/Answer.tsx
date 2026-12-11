@@ -19,10 +19,21 @@ export function Answer({ message }: { message: Message }) {
   const [showUnverified, setShowUnverified] = useState(false);
   const byN = new Map(message.citations.map((c) => [c.n, c]));
 
-  const md = message.content.replace(/\[(\d+)\](?!\()/g, (m, d: string) => (byN.has(Number(d)) ? `[${d}](#cite-${d})` : m));
+  const md = message.content
+    .replace(/\[(\d+)\](?!\()/g, (m, d: string) => (byN.has(Number(d)) ? `[${d}](#cite-${d})` : m))
+    .replace(/\[\?\](?!\()/g, "[?](#uncited)");
 
   const components: Components = {
     a: ({ href, children }) => {
+      if (href === "#uncited")
+        return (
+          <span
+            title="No source was given for this statement. Check it against your documents before relying on it."
+            className="mx-0.5 inline-flex h-5 -translate-y-px items-center rounded bg-amber-50 px-1 align-baseline text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200"
+          >
+            no source
+          </span>
+        );
       const n = href?.startsWith("#cite-") ? Number(href.slice(6)) : NaN;
       const c = byN.get(n);
       if (!c) return <span>{children}</span>;

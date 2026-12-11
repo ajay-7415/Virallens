@@ -34,7 +34,7 @@ How to answer:
 - Answer in the same language as the question.
 
 Citations (required):
-- Every factual statement must be followed by a marker like [1] or [1][2] that refers to an entry in "citations".
+- Every factual statement must be followed by a marker like [1] or [1][2] that refers to an entry in "citations". Statements without a marker are shown to the user as unsupported.
 - Each citation gives "source" (the passage id, e.g. "S3") and "quote": an EXACT, character-for-character excerpt from that passage that directly supports the statement. Keep quotes short (one sentence, clause, or table row; under ~250 characters). Never paraphrase inside a quote and never stitch together text from different places. For tables, quote the relevant row.
 
 When the sources are not enough:
@@ -150,11 +150,43 @@ export function finalize(out: z.infer<typeof ModelOutput>, passages: Retrieved[]
   });
   answer = answer.replace(/[ \t]+([.,;:])/g, "$1").trim();
   const citations = order.map((n, i) => ({ ...byMarker.get(n)!, n: i + 1 }));
+  if (out.status !== "not_found") answer = markUncited(answer);
 
   let status: AnswerStatus = out.status;
   const verified = citations.filter((c) => c.verified).length;
   if (status !== "not_found" && verified === 0) status = "unverified";
   return { status, answer, citations };
+}
+
+/**
+ * Verification proves a cited quote exists; it can't prove an UNcited
+ * sentence. So every substantive sentence without a citation marker gets a
+ * visible "[?]" (rendered as a "no source" chip) instead of passing as fact.
+ * Skipped: short lines, lead-ins ending in ":", headings, tables, code.
+ */
+export const UNCITED = "[?]";
+export function markUncited(answer: string): string {
+  let inCode = false;
+  return answer
+    .split("\n")
+    .map((line) => {
+      if (/^\s*```/.test(line)) inCode = !inCode;
+      if (inCode || /^\s*(#|\||```)/.test(line) || !line.trim()) return line;
+      const prefix = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*/)![0];
+      const body = line.slice(prefix.length);
+      const sentences = body.split(/(?<=[.!?])\s+(?=["“(]?[A-Z0-9])/);
+      return (
+        prefix +
+        sentences
+          .map((sent) => {
+            const words = sent.replace(/\[\d+\]/g, "").trim().split(/\s+/).filter(Boolean).length;
+            if (/\[\d+\]/.test(sent) || words < 5 || /:\s*$/.test(sent)) return sent;
+            return `${sent.trimEnd()} ${UNCITED}`;
+          })
+          .join(" ")
+      );
+    })
+    .join("\n");
 }
 
 // ---------------------------------------------------------------- verification
