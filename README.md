@@ -23,7 +23,7 @@ npm run typecheck         # both apps
 npm run build && npm start
 ```
 
-Models (all configurable in `.env`): `gemini-3.8-flash` writes answers,
+Models (all configurable in `.env`): `gemini-3.6-flash` writes answers (`gemini-3.8-flash` is stronger but needs a paid-tier quota),
 `gemini-3.5-flash-lite` rewrites follow-up questions and writes document overviews, and
 `gemini-embedding-2` makes 768-dimension embeddings.
 

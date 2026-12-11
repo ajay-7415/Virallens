@@ -143,7 +143,9 @@ export class IngestQueue {
       const message =
         err instanceof UserFacingError
           ? err.message
-          : (err as Error)?.name === "PasswordException"
+          : (err as Error)?.name === "AIUnavailableError"
+            ? "The AI service is unavailable right now (quota or key problem), so this file couldn't be indexed. Try again later."
+            : (err as Error)?.name === "PasswordException"
             ? "This PDF is password-protected. Remove the password and upload it again."
             : (err as Error)?.name === "TimeoutError"
               ? "This file took too long to process. If it's very large, try splitting it."

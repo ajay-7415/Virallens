@@ -3,7 +3,7 @@ import type { DB } from "../db.js";
 import { notFound } from "../lib/errors.js";
 import { log } from "../lib/log.js";
 import * as repo from "../repo.js";
-import type { AI } from "./ai.js";
+import { type AI, AIUnavailableError } from "./ai.js";
 import { type HistoryTurn, answerQuestion } from "./answer.js";
 import { neutralize } from "./prompt-safety.js";
 import { retrieve } from "./retrieve.js";
@@ -80,7 +80,13 @@ export async function ask(db: DB, ai: AI, userId: string, input: AskInput) {
     return result(assistant);
   } catch (err) {
     log.error("chat.failed", { err: err instanceof Error ? err.name + ": " + err.message.slice(0, 200) : "unknown" });
-    return result(reply("Something went wrong while answering. Nothing was guessed. Please try again.", "error"));
+    const message =
+      err instanceof AIUnavailableError
+        ? err.reason === "quota"
+          ? "The AI service's usage quota is used up, so no answer was generated. Nothing was guessed. Try again later."
+          : "The AI service rejected this server's API key, so no answer was generated. The server administrator needs to fix the key."
+        : "Something went wrong while answering. Nothing was guessed. Please try again.";
+    return result(reply(message, "error"));
   }
 }
 

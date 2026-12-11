@@ -35,6 +35,14 @@ export function normalize(v: ArrayLike<number>): Float32Array {
   return out;
 }
 
+/** The provider refused for a reason retrying won't fix soon (quota exhausted, bad key). */
+export class AIUnavailableError extends Error {
+  constructor(public reason: "quota" | "auth", message: string) {
+    super(message);
+    this.name = "AIUnavailableError";
+  }
+}
+
 const EMBED_BATCH = 64;
 const MAX_ATTEMPTS = 5;
 
@@ -44,6 +52,10 @@ async function withRetry<T>(what: string, fn: () => Promise<T>): Promise<T> {
       return await fn();
     } catch (err) {
       const status = (err as { status?: number }).status;
+      const msg = String((err as Error)?.message ?? "");
+      // A 429 for an exhausted quota (not a momentary rate limit) won't clear in seconds: fail fast.
+      if (status === 429 && /quota|billing/i.test(msg)) throw new AIUnavailableError("quota", "AI provider quota exhausted");
+      if (status === 401 || status === 403) throw new AIUnavailableError("auth", "AI provider rejected the API key");
       const retryable = status === undefined || status === 429 || status >= 500;
       if (!retryable || attempt >= MAX_ATTEMPTS) throw err;
       const delay = Math.min(30_000, 1000 * 2 ** (attempt - 1)) * (0.5 + Math.random());

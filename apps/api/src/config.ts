@@ -7,7 +7,7 @@ const Env = z.object({
   DATA_DIR: z.string().default(path.resolve(import.meta.dirname, "../../../data")),
   MAX_UPLOAD_MB: z.coerce.number().positive().default(25),
   GEMINI_API_KEY: z.string().default(""),
-  GEMINI_CHAT_MODEL: z.string().default("gemini-3.8-flash"),
+  GEMINI_CHAT_MODEL: z.string().default("gemini-3.6-flash"),
   GEMINI_FAST_MODEL: z.string().default("gemini-3.5-flash-lite"),
   GEMINI_EMBED_MODEL: z.string().default("gemini-embedding-2"),
   EMBED_DIM: z.coerce.number().int().default(768),
