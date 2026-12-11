@@ -76,7 +76,8 @@ only the tests.
 - Never log document text, chunk text, questions, answers or emails. Log ids, counts, timings, error classes.
 - Never render model output as HTML. No `dangerouslySetInnerHTML`. Answers render
   through the restricted markdown renderer (no links, no images: exfiltration vectors).
-- Upload type is decided by magic bytes, not the client's MIME type. PDF.js runs with `isEvalSupported: false`.
+- Upload type is decided by magic bytes, not the client's MIME type. PDF.js (v6) never evaluates font code, so the old
+  `isEvalSupported` switch is gone; we pass `useSystemFonts: false` and only read text content (nothing renders).
 - Secrets only from env. `.env` is git-ignored; `.env.example` holds names, never values.
 - Mutating requests require the `x-doclens-csrf: 1` header (plus SameSite=Lax cookies).
 
