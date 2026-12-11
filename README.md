@@ -99,15 +99,27 @@ one they need to check.
    Verification proves a quote is in the text *we extracted*, not that we extracted it
    correctly. A misread table produces a "verified" wrong figure. This is why we invest in
    extraction and its tests.
-2. **Prompt injection in uploaded documents.** Delimiters, no tools, no links or images
+2. **A verified quote proves the source says it, not that the sentence citing it follows from it.**
+   Verification is existence, not entailment: the model could cite a real quote that doesn't
+   support its claim. We narrow this by flagging every substantive sentence that carries no
+   citation ("no source" in the UI) and by showing each quote in context, so checking takes
+   one click. A per-claim entailment check with a second model is the next step. We left it
+   out of v1 because it doubles latency and cost, and a checker model has its own error rate.
+3. **Prompt injection in uploaded documents.** Delimiters, no tools, no links or images
    in answers, and a warning flag reduce the risk but don't remove it. The injection
    detector is regex-only, and hidden or white text in PDFs isn't detected yet.
-3. **Retrieval misses.** If the right passage doesn't make the top results, the honest
+4. **Retrieval misses.** If the right passage doesn't make the top results, the honest
    answer is "not found" even though the information is in the document.
-4. **Third-party model data handling.** Passages and questions go to the Gemini API, and
+5. **Third-party model data handling.** Passages and questions go to the Gemini API, and
    how Google retains them depends on the API key's tier. Production use needs a paid
    tier with no training on inputs.
-5. **Scale.** One SQLite file and in-memory vectors mean one node.
+6. **Scale.** v1 is deliberately single-node, and four things live in one process: the
+   ingestion queue (crash-safe through staged files, but not shared), the per-user vector
+   cache (an LRU bounded by `VECTOR_CACHE_MB`, rebuilt for that user on every change), the
+   cache-invalidation generation counters, and the rate limiters. To scale out: Postgres +
+   pgvector (or sqlite-vec) for ANN search with incremental updates instead of reloads, a
+   job queue (e.g. BullMQ/Redis) feeding separate extraction workers, and a Redis-backed
+   rate limiter. int8-quantised vectors would cut cache memory by 4× first.
 
 ## AI setup
 
