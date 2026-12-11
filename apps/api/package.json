@@ -28,7 +28,7 @@
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
     "@types/multer": "^2.3.0",
-    "@types/node": "^26.6.12",
+    "@types/node": "^26.6.11",
     "@types/supertest": "^7.2.1",
     "eslint": "^9.39.5",
     "pdf-lib": "^1.17.1",
