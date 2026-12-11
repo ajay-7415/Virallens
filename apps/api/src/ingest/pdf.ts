@@ -45,8 +45,9 @@ export async function extractPdf(data: Uint8Array): Promise<Extracted> {
       const items: Item[] = [];
       for (const it of content.items) {
         if (!("str" in it) || !it.str.trim()) continue;
-        const [, , , d, e, f] = it.transform as number[];
-        items.push({ str: it.str, x: e!, y: f!, w: it.width, h: Math.abs(it.height || d!) || 10 });
+        // transform = [a, b, c, d, e, f]: e/f are the glyph origin, d the vertical scale.
+        const [, , , d = 0, e = 0, f = 0] = it.transform as number[];
+        items.push({ str: it.str, x: e, y: f, w: it.width, h: Math.abs(it.height || d) || 10 });
       }
       const [, y0 = 0, , y1 = 792] = page.view;
       pages.push(buildLines(items, y0, y1));
@@ -82,11 +83,10 @@ function buildLines(items: Item[], pageBottom: number, pageTop: number): Line[] 
   const band = (pageTop - pageBottom) * 0.08;
   // Top-to-bottom (PDF y grows upward), then left-to-right.
   items.sort((a, b) => b.y - a.y || a.x - b.x);
-  const rows: Item[][] = [];
+  const rows: [Item, ...Item[]][] = []; // each row has at least the item that opened it
   for (const it of items) {
     const row = rows[rows.length - 1];
-    const ref = row?.[0];
-    if (row && ref && Math.abs(ref.y - it.y) <= Math.max(2, Math.min(ref.h, it.h) * 0.5)) row.push(it);
+    if (row && Math.abs(row[0].y - it.y) <= Math.max(2, Math.min(row[0].h, it.h) * 0.5)) row.push(it);
     else rows.push([it]);
   }
   return rows.map((row) => {
@@ -109,7 +109,7 @@ function buildLines(items: Item[], pageBottom: number, pageTop: number): Line[] 
       prev = it;
     }
     cells.push(collapseWs(cur));
-    const y = row[0]!.y;
+    const y = row[0].y;
     return {
       y,
       h: Math.max(...row.map((r) => r.h)),
@@ -133,10 +133,10 @@ function linesToBlocks(lines: Line[], page: number, bodyHeight: number): Block[]
   const flushTable = () => {
     if (table.length >= 2 && looksLikeTextColumns(table)) {
       // Two-column page layout, not a table: read the left column, then the right.
-      blocks.push({ kind: "para", text: joinLines(table.map((r) => r[0]!)), page });
+      blocks.push({ kind: "para", text: joinLines(table.map((r) => r[0] ?? "")), page });
       blocks.push({ kind: "para", text: joinLines(table.map((r) => r.slice(1).join(" "))), page });
     } else if (table.length >= 2) blocks.push({ kind: "table", rows: table, page });
-    else if (table.length === 1) para.push(table[0]!.join("  "));
+    else if (table.length === 1 && table[0]) para.push(table[0].join("  "));
     table = [];
   };
 
@@ -212,12 +212,13 @@ function medianLineHeight(pages: Line[][]): number {
 }
 
 export function summarizePages(pages: number[]): string {
-  const ranges: string[] = [];
-  for (let i = 0; i < pages.length; ) {
-    let j = i;
-    while (j + 1 < pages.length && pages[j + 1] === pages[j]! + 1) j++;
-    ranges.push(i === j ? `${pages[i]}` : `${pages[i]}–${pages[j]}`);
-    i = j + 1;
+  // Collapse consecutive page numbers into [first, last] runs.
+  const runs: [number, number][] = [];
+  for (const p of pages) {
+    const run = runs.at(-1);
+    if (run && p === run[1] + 1) run[1] = p;
+    else runs.push([p, p]);
   }
+  const ranges = runs.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`));
   return ranges.length > 8 ? ranges.slice(0, 8).join(", ") + ", …" : ranges.join(", ");
 }

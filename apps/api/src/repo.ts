@@ -1,12 +1,20 @@
+import { z } from "zod";
 import { type DB, checkpoint, tx } from "./db.js";
 import type { Chunk } from "./ingest/chunk.js";
 import { newId, now } from "./lib/ids.js";
+import { CorruptRowError, jsonColumn, optionalRow, row, rows, sqlBlob, sqlBool } from "./lib/rows.js";
 
 /**
  * Every SQL statement in the app lives here. Rule: every function that touches
  * user content takes userId and filters on it IN SQL. Nothing fetches by id
  * and then checks ownership.
+ *
+ * Every row read is parsed by a zod schema (lib/rows.ts), JSON columns
+ * included, so a corrupt row throws CorruptRowError here instead of flowing
+ * on as the wrong type.
  */
+
+const idRow = z.object({ id: z.string() });
 
 // ---------------------------------------------------------------- change tracking
 // Retrieval caches each user's vectors in memory; any write that changes what
@@ -28,10 +36,14 @@ export function createUser(db: DB, email: string, passwordHash: string) {
   return id;
 }
 
+const userRow = z.object({ id: z.string(), email: z.string(), passwordHash: z.string() });
+
 export function findUserByEmail(db: DB, email: string) {
-  return db.prepare(`SELECT id, email, password_hash AS passwordHash FROM users WHERE email = ?`).get(email) as
-    | { id: string; email: string; passwordHash: string }
-    | undefined;
+  return optionalRow(
+    userRow,
+    "user",
+    db.prepare(`SELECT id, email, password_hash AS passwordHash FROM users WHERE email = ?`).get(email),
+  );
 }
 
 /** Account deletion: everything cascades (sessions, documents, chunks, chats). */
@@ -43,38 +55,48 @@ export function deleteUser(db: DB, userId: string) {
 
 // ---------------------------------------------------------------- documents
 
-export type VersionStatus = "queued" | "processing" | "ready" | "failed" | "superseded";
+export const versionStatus = z.enum(["queued", "processing", "ready", "failed", "superseded"]);
+export type VersionStatus = z.infer<typeof versionStatus>;
 
-export interface VersionRow {
-  id: string;
-  documentId: string;
-  version: number;
-  filename: string;
-  mimeType: string;
-  sizeBytes: number;
-  sha256: string;
-  status: VersionStatus;
-  error: string | null;
-  pageCount: number | null;
-  chunkCount: number | null;
-  warnings: string[];
-  overview: { summary: string; keyPoints: string[]; suggestedQuestions: string[] } | null;
-  createdAt: number;
-  readyAt: number | null;
-}
+export const overviewSchema = z.object({
+  summary: z.string(),
+  keyPoints: z.array(z.string()),
+  suggestedQuestions: z.array(z.string()),
+});
+export type Overview = z.infer<typeof overviewSchema>;
+
+const versionRow = z.object({
+  id: z.string(),
+  documentId: z.string(),
+  version: z.number(),
+  filename: z.string(),
+  mimeType: z.string(),
+  sizeBytes: z.number(),
+  sha256: z.string(),
+  status: versionStatus,
+  error: z.string().nullable(),
+  pageCount: z.number().nullable(),
+  chunkCount: z.number().nullable(),
+  warnings: jsonColumn(z.array(z.string())),
+  // Older rows may hold the JSON text "null" rather than SQL NULL.
+  overview: jsonColumn(overviewSchema.nullable()).nullable(),
+  createdAt: z.number(),
+  readyAt: z.number().nullable(),
+});
+export type VersionRow = z.infer<typeof versionRow>;
 
 const VERSION_COLS = `
   v.id, v.document_id AS documentId, v.version, v.filename, v.mime_type AS mimeType,
   v.size_bytes AS sizeBytes, v.sha256, v.status, v.error, v.page_count AS pageCount,
   v.chunk_count AS chunkCount, v.warnings, v.overview, v.created_at AS createdAt, v.ready_at AS readyAt`;
 
-function hydrateVersion(r: Record<string, unknown>): VersionRow {
-  return {
-    ...(r as unknown as VersionRow),
-    warnings: JSON.parse((r.warnings as string) || "[]"),
-    overview: r.overview ? JSON.parse(r.overview as string) : null,
-  };
-}
+const documentRow = z.object({
+  id: z.string(),
+  title: z.string(),
+  currentVersionId: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+});
 
 export interface DocumentSummary {
   id: string;
@@ -88,16 +110,21 @@ export interface DocumentSummary {
 }
 
 export function listDocuments(db: DB, userId: string): DocumentSummary[] {
-  const docs = db
-    .prepare(
-      `SELECT id, title, current_version_id AS currentVersionId, created_at AS createdAt, updated_at AS updatedAt
-         FROM documents WHERE user_id = ? ORDER BY updated_at DESC`,
-    )
-    .all(userId) as { id: string; title: string; currentVersionId: string | null; createdAt: number; updatedAt: number }[];
-  const versions = db
-    .prepare(`SELECT ${VERSION_COLS} FROM document_versions v WHERE v.user_id = ? ORDER BY v.version DESC`)
-    .all(userId)
-    .map((r) => hydrateVersion(r as Record<string, unknown>));
+  const docs = rows(
+    documentRow,
+    "document",
+    db
+      .prepare(
+        `SELECT id, title, current_version_id AS currentVersionId, created_at AS createdAt, updated_at AS updatedAt
+           FROM documents WHERE user_id = ? ORDER BY updated_at DESC`,
+      )
+      .all(userId),
+  );
+  const versions = rows(
+    versionRow,
+    "document_version",
+    db.prepare(`SELECT ${VERSION_COLS} FROM document_versions v WHERE v.user_id = ? ORDER BY v.version DESC`).all(userId),
+  );
   const byDoc = new Map<string, VersionRow[]>();
   for (const v of versions) byDoc.set(v.documentId, [...(byDoc.get(v.documentId) ?? []), v]);
   return docs.map((d) => {
@@ -117,29 +144,38 @@ export function listDocuments(db: DB, userId: string): DocumentSummary[] {
 }
 
 export function getDocument(db: DB, userId: string, documentId: string) {
-  const doc = db
-    .prepare(
-      `SELECT id, title, current_version_id AS currentVersionId, created_at AS createdAt, updated_at AS updatedAt
-         FROM documents WHERE id = ? AND user_id = ?`,
-    )
-    .get(documentId, userId) as
-    | { id: string; title: string; currentVersionId: string | null; createdAt: number; updatedAt: number }
-    | undefined;
+  const doc = optionalRow(
+    documentRow,
+    "document",
+    db
+      .prepare(
+        `SELECT id, title, current_version_id AS currentVersionId, created_at AS createdAt, updated_at AS updatedAt
+           FROM documents WHERE id = ? AND user_id = ?`,
+      )
+      .get(documentId, userId),
+  );
   if (!doc) return null;
-  const versions = db
-    .prepare(`SELECT ${VERSION_COLS} FROM document_versions v WHERE v.document_id = ? AND v.user_id = ? ORDER BY v.version DESC`)
-    .all(documentId, userId)
-    .map((r) => hydrateVersion(r as Record<string, unknown>));
+  const versions = rows(
+    versionRow,
+    "document_version",
+    db
+      .prepare(`SELECT ${VERSION_COLS} FROM document_versions v WHERE v.document_id = ? AND v.user_id = ? ORDER BY v.version DESC`)
+      .all(documentId, userId),
+  );
   return { ...doc, versions };
 }
 
 export function findVersionBySha(db: DB, userId: string, documentId: string, sha: string) {
-  return db
-    .prepare(
-      `SELECT id FROM document_versions
-        WHERE user_id = ? AND document_id = ? AND sha256 = ? AND status IN ('queued','processing','ready')`,
-    )
-    .get(userId, documentId, sha) as { id: string } | undefined;
+  return optionalRow(
+    idRow,
+    "document_version",
+    db
+      .prepare(
+        `SELECT id FROM document_versions
+          WHERE user_id = ? AND document_id = ? AND sha256 = ? AND status IN ('queued','processing','ready')`,
+      )
+      .get(userId, documentId, sha),
+  );
 }
 
 interface NewVersion {
@@ -170,9 +206,11 @@ export function addVersion(db: DB, userId: string, documentId: string, v: NewVer
   return tx(db, () => {
     const doc = db.prepare(`SELECT id FROM documents WHERE id = ? AND user_id = ?`).get(documentId, userId);
     if (!doc) return null;
-    const { n } = db
-      .prepare(`SELECT COALESCE(MAX(version), 0) AS n FROM document_versions WHERE document_id = ?`)
-      .get(documentId) as { n: number };
+    const { n } = row(
+      z.object({ n: z.number() }),
+      "document_version max",
+      db.prepare(`SELECT COALESCE(MAX(version), 0) AS n FROM document_versions WHERE document_id = ?`).get(documentId),
+    );
     const versionId = insertVersion(db, userId, documentId, n + 1, v);
     db.prepare(`UPDATE documents SET updated_at = ? WHERE id = ?`).run(now(), documentId);
     return { documentId, versionId, version: n + 1 };
@@ -212,13 +250,17 @@ export function activateVersion(
   chunks: (Chunk & { embedding: Float32Array })[],
 ): boolean {
   const live = tx(db, () => {
-    const doc = db
-      .prepare(
-        `SELECT d.current_version_id AS cur, v.version AS curVersion
-           FROM documents d LEFT JOIN document_versions v ON v.id = d.current_version_id
-          WHERE d.id = ? AND d.user_id = ?`,
-      )
-      .get(job.documentId, job.userId) as { cur: string | null; curVersion: number | null } | undefined;
+    const doc = optionalRow(
+      z.object({ cur: z.string().nullable(), curVersion: z.number().nullable() }),
+      "document pointer",
+      db
+        .prepare(
+          `SELECT d.current_version_id AS cur, v.version AS curVersion
+             FROM documents d LEFT JOIN document_versions v ON v.id = d.current_version_id
+            WHERE d.id = ? AND d.user_id = ?`,
+        )
+        .get(job.documentId, job.userId),
+    );
     if (!doc) return false; // deleted while processing
 
     if (doc.curVersion !== null && doc.curVersion > job.version) {
@@ -292,19 +334,20 @@ export function deleteDocument(db: DB, userId: string, documentId: string): bool
 
 // ---------------------------------------------------------------- retrieval
 
-export interface ChunkHit {
-  id: number;
-  documentId: string;
-  versionId: string;
-  version: number;
-  title: string;
-  filename: string;
-  heading: string;
-  text: string;
-  pageStart: number | null;
-  pageEnd: number | null;
-  flagged: boolean;
-}
+const chunkHitRow = z.object({
+  id: z.number(),
+  documentId: z.string(),
+  versionId: z.string(),
+  version: z.number(),
+  title: z.string(),
+  filename: z.string(),
+  heading: z.string(),
+  text: z.string(),
+  pageStart: z.number().nullable(),
+  pageEnd: z.number().nullable(),
+  flagged: sqlBool,
+});
+export type ChunkHit = z.infer<typeof chunkHitRow>;
 
 /** Searchable = belongs to the user AND to the document's current, ready version. */
 const SEARCHABLE = `
@@ -316,6 +359,8 @@ function docFilter(documentIds: string[] | undefined): { sql: string; params: st
   return { sql: ` AND c.document_id IN (${documentIds.map(() => "?").join(",")})`, params: documentIds };
 }
 
+const chunkIdRow = z.object({ id: z.number() });
+
 export function ftsSearch(db: DB, userId: string, match: string, limit: number, documentIds?: string[]) {
   const f = docFilter(documentIds);
   return db
@@ -325,69 +370,83 @@ export function ftsSearch(db: DB, userId: string, match: string, limit: number, 
         ORDER BY bm25(chunks_fts, 1.0, 0.4) LIMIT ?`,
     )
     .all(match, userId, ...f.params, limit)
-    .map((r) => (r as { id: number }).id);
+    .map((r) => row(chunkIdRow, "chunk id", r).id);
 }
+
+const vectorRow = z.object({ id: z.number(), documentId: z.string(), embedding: sqlBlob });
 
 export function loadVectors(db: DB, userId: string) {
   return db
     .prepare(`SELECT c.id, c.document_id AS documentId, c.embedding FROM chunks c ${SEARCHABLE} WHERE c.user_id = ?`)
     .all(userId)
     .map((r) => {
-      const row = r as { id: number; documentId: string; embedding: Uint8Array };
-      const b = row.embedding;
+      const { id, documentId, embedding: b } = row(vectorRow, "chunk vector", r);
+      if (b.byteLength % 4 !== 0) throw new CorruptRowError("chunk vector", "embedding: length not a multiple of 4");
       // Copy into an aligned buffer: the SQLite blob may not be 4-byte aligned.
       const vec = new Float32Array(b.byteLength / 4);
       new Uint8Array(vec.buffer).set(b);
-      return { id: row.id, documentId: row.documentId, vec };
+      return { id, documentId, vec };
     });
 }
 
 export function getChunks(db: DB, userId: string, ids: number[]): ChunkHit[] {
   if (!ids.length) return [];
-  const rows = db
-    .prepare(
-      `SELECT c.id, c.document_id AS documentId, c.version_id AS versionId, v.version, d.title, v.filename,
-              c.heading, c.text, c.page_start AS pageStart, c.page_end AS pageEnd, c.flagged
-         FROM chunks c ${SEARCHABLE}
-        WHERE c.user_id = ? AND c.id IN (${ids.map(() => "?").join(",")})`,
-    )
-    .all(userId, ...ids) as unknown as (Omit<ChunkHit, "flagged"> & { flagged: number })[];
-  const byId = new Map(rows.map((r) => [r.id, { ...r, flagged: !!r.flagged }]));
-  return ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+  const hits = rows(
+    chunkHitRow,
+    "chunk",
+    db
+      .prepare(
+        `SELECT c.id, c.document_id AS documentId, c.version_id AS versionId, v.version, d.title, v.filename,
+                c.heading, c.text, c.page_start AS pageStart, c.page_end AS pageEnd, c.flagged
+           FROM chunks c ${SEARCHABLE}
+          WHERE c.user_id = ? AND c.id IN (${ids.map(() => "?").join(",")})`,
+      )
+      .all(userId, ...ids),
+  );
+  const byId = new Map(hits.map((r) => [r.id, r]));
+  return ids.flatMap((id) => byId.get(id) ?? []);
 }
 
 // ---------------------------------------------------------------- conversations
 
-export interface Citation {
-  n: number;
-  chunkId: number;
-  documentId: string;
-  versionId: string;
-  version: number;
-  title: string;
-  heading: string;
-  pageStart: number | null;
-  pageEnd: number | null;
-  quote: string;
-  verified: boolean;
-}
+export const citationSchema = z.object({
+  n: z.number(),
+  chunkId: z.number(),
+  documentId: z.string(),
+  versionId: z.string(),
+  version: z.number(),
+  title: z.string(),
+  heading: z.string(),
+  pageStart: z.number().nullable(),
+  pageEnd: z.number().nullable(),
+  quote: z.string(),
+  verified: z.boolean(),
+});
+export type Citation = z.infer<typeof citationSchema>;
 
-export interface MessageRow {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  status: string | null;
-  citations: Citation[];
-  createdAt: number;
-}
+const messageRow = z.object({
+  id: z.string(),
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  status: z.string().nullable(),
+  citations: jsonColumn(z.array(citationSchema)),
+  createdAt: z.number(),
+});
+export type MessageRow = z.infer<typeof messageRow>;
+
+const conversationRow = z.object({ id: z.string(), title: z.string(), createdAt: z.number(), updatedAt: z.number() });
 
 export function listConversations(db: DB, userId: string) {
-  return db
-    .prepare(
-      `SELECT id, title, created_at AS createdAt, updated_at AS updatedAt
-         FROM conversations WHERE user_id = ? ORDER BY updated_at DESC LIMIT 200`,
-    )
-    .all(userId) as { id: string; title: string; createdAt: number; updatedAt: number }[];
+  return rows(
+    conversationRow,
+    "conversation",
+    db
+      .prepare(
+        `SELECT id, title, created_at AS createdAt, updated_at AS updatedAt
+           FROM conversations WHERE user_id = ? ORDER BY updated_at DESC LIMIT 200`,
+      )
+      .all(userId),
+  );
 }
 
 export function createConversation(db: DB, userId: string, title: string) {
@@ -404,18 +463,24 @@ export function createConversation(db: DB, userId: string, title: string) {
 }
 
 export function getConversation(db: DB, userId: string, conversationId: string) {
-  const conv = db
-    .prepare(`SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM conversations WHERE id = ? AND user_id = ?`)
-    .get(conversationId, userId) as { id: string; title: string; createdAt: number; updatedAt: number } | undefined;
+  const conv = optionalRow(
+    conversationRow,
+    "conversation",
+    db
+      .prepare(`SELECT id, title, created_at AS createdAt, updated_at AS updatedAt FROM conversations WHERE id = ? AND user_id = ?`)
+      .get(conversationId, userId),
+  );
   if (!conv) return null;
-  const messages = (
+  const messages = rows(
+    messageRow,
+    "message",
     db
       .prepare(
         `SELECT id, role, content, status, citations, created_at AS createdAt
            FROM messages WHERE conversation_id = ? AND user_id = ? ORDER BY created_at, rowid`,
       )
-      .all(conversationId, userId) as unknown as (Omit<MessageRow, "citations"> & { citations: string })[]
-  ).map((m) => ({ ...m, citations: JSON.parse(m.citations) as Citation[] }));
+      .all(conversationId, userId),
+  );
   return { ...conv, messages };
 }
 
@@ -452,17 +517,32 @@ export function addMessageSources(db: DB, userId: string, messageId: string, doc
   for (const d of new Set(documentIds)) src.run(messageId, d, userId);
 }
 
+const passageRow = z.object({
+  id: z.number(),
+  text: z.string(),
+  heading: z.string(),
+  pageStart: z.number().nullable(),
+  pageEnd: z.number().nullable(),
+  version: z.number(),
+  // `=` against a NULL current_version_id yields NULL, i.e. not current.
+  isCurrent: z.union([sqlBool, z.null().transform(() => false)]),
+  title: z.string(),
+});
+
 /** The full stored passage behind a citation, if it still exists (old versions' chunks are deleted). */
 export function getPassage(db: DB, userId: string, documentId: string, chunkId: number) {
-  const row = db
-    .prepare(
-      `SELECT c.id, c.text, c.heading, c.page_start AS pageStart, c.page_end AS pageEnd, v.version,
-              (d.current_version_id = c.version_id) AS isCurrent, d.title
-         FROM chunks c JOIN document_versions v ON v.id = c.version_id JOIN documents d ON d.id = c.document_id
-        WHERE c.id = ? AND c.document_id = ? AND c.user_id = ?`,
-    )
-    .get(chunkId, documentId, userId) as
-    | { id: number; text: string; heading: string; pageStart: number | null; pageEnd: number | null; version: number; isCurrent: number; title: string }
-    | undefined;
-  return row ? { ...row, isCurrent: !!row.isCurrent } : null;
+  return (
+    optionalRow(
+      passageRow,
+      "passage",
+      db
+        .prepare(
+          `SELECT c.id, c.text, c.heading, c.page_start AS pageStart, c.page_end AS pageEnd, v.version,
+                  (d.current_version_id = c.version_id) AS isCurrent, d.title
+             FROM chunks c JOIN document_versions v ON v.id = c.version_id JOIN documents d ON d.id = c.document_id
+            WHERE c.id = ? AND c.document_id = ? AND c.user_id = ?`,
+        )
+        .get(chunkId, documentId, userId),
+    ) ?? null
+  );
 }

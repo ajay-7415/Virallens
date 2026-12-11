@@ -30,6 +30,8 @@ export async function ask(db: DB, ai: AI, userId: string, input: AskInput) {
   } else {
     conversationId = repo.createConversation(db, userId, titleFrom(input.question));
   }
+  // A const so the closures below keep the narrowing to string.
+  const convId = conversationId;
 
   // Only the user's own, ready documents may be used as a filter.
   const docs = repo.listDocuments(db, userId).filter((d) => d.current);
@@ -38,11 +40,11 @@ export async function ask(db: DB, ai: AI, userId: string, input: AskInput) {
 
   const userMsg = repo.addMessage(db, userId, conversationId, { role: "user", content: input.question });
   const reply = (content: string, status: string, extra: Partial<Parameters<typeof repo.addMessage>[3]> = {}) => {
-    const m = repo.addMessage(db, userId, conversationId!, { role: "assistant", content, status, ...extra });
+    const m = repo.addMessage(db, userId, convId, { role: "assistant", content, status, ...extra });
     return { id: m.id, role: "assistant" as const, content, status, citations: extra.citations ?? [], createdAt: m.createdAt };
   };
   const result = (assistant: ReturnType<typeof reply>) => ({
-    conversationId: conversationId!,
+    conversationId: convId,
     userMessage: { id: userMsg.id, role: "user" as const, content: input.question, status: null, citations: [], createdAt: userMsg.createdAt },
     assistantMessage: assistant,
   });

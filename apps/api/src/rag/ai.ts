@@ -1,4 +1,5 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { z } from "zod";
 import type { Config } from "../config.js";
 import { log } from "../lib/log.js";
 
@@ -27,12 +28,11 @@ export function createAI(cfg: Config): AI {
 }
 
 export function normalize(v: ArrayLike<number>): Float32Array {
+  const out = Float32Array.from(v);
   let s = 0;
-  for (let i = 0; i < v.length; i++) s += v[i]! * v[i]!;
+  for (const x of out) s += x * x;
   const n = Math.sqrt(s) || 1;
-  const out = new Float32Array(v.length);
-  for (let i = 0; i < v.length; i++) out[i] = v[i]! / n;
-  return out;
+  return out.map((x) => x / n);
 }
 
 /** The provider refused for a reason retrying won't fix soon (quota exhausted, bad key). */
@@ -43,6 +43,8 @@ export class AIUnavailableError extends Error {
   }
 }
 
+const ProviderError = z.object({ status: z.number().optional(), message: z.string().optional() });
+
 const EMBED_BATCH = 64;
 const MAX_ATTEMPTS = 5;
 
@@ -51,8 +53,10 @@ async function withRetry<T>(what: string, fn: () => Promise<T>): Promise<T> {
     try {
       return await fn();
     } catch (err) {
-      const status = (err as { status?: number }).status;
-      const msg = String((err as Error)?.message ?? "");
+      // Provider errors (ApiError) carry an HTTP status; network errors don't.
+      const shape = ProviderError.safeParse(err).data;
+      const status = shape?.status;
+      const msg = shape?.message ?? "";
       // A 429 for an exhausted quota (not a momentary rate limit) won't clear in seconds: fail fast.
       if (status === 429 && /quota|billing/i.test(msg)) throw new AIUnavailableError("quota", "AI provider quota exhausted");
       if (status === 401 || status === 403) throw new AIUnavailableError("auth", "AI provider rejected the API key");
@@ -99,7 +103,8 @@ class GeminiAI implements AI {
 
   async embedQuery(text: string) {
     const [v] = await this.embed([`task: search result | query: ${text}`]);
-    return v!;
+    if (!v) throw new Error("Embedding count mismatch: sent 1, got 0");
+    return v;
   }
 
   async generateJson(opts: Parameters<AI["generateJson"]>[0]) {
@@ -122,7 +127,8 @@ class GeminiAI implements AI {
       const reason = res.candidates?.[0]?.finishReason ?? res.promptFeedback?.blockReason ?? "unknown";
       throw new Error(`Model returned no text (reason: ${reason})`);
     }
-    return JSON.parse(text);
+    const parsed: unknown = JSON.parse(text);
+    return parsed;
   }
 }
 
@@ -140,23 +146,31 @@ export class FakeAI implements AI {
     for (const tok of text.toLowerCase().match(/[a-z0-9]+/g) ?? []) {
       let h = 2166136261;
       for (let i = 0; i < tok.length; i++) h = Math.imul(h ^ tok.charCodeAt(i), 16777619);
-      v[Math.abs(h) % this.dim]! += 1;
+      const i = Math.abs(h) % this.dim;
+      v[i] = (v[i] ?? 0) + 1;
     }
     return normalize(v);
   }
 
-  async embedDocuments(items: { title: string; text: string }[]) {
-    return items.map((it) => this.vec(it.text));
+  embedDocuments(items: { title: string; text: string }[]) {
+    return Promise.resolve(items.map((it) => this.vec(it.text)));
   }
-  async embedQuery(text: string) {
-    return this.vec(text);
+  embedQuery(text: string) {
+    return Promise.resolve(this.vec(text));
   }
-  async generateJson(opts: Parameters<AI["generateJson"]>[0]) {
-    if (this.generateHandler) return this.generateHandler(opts);
+  generateJson(opts: Parameters<AI["generateJson"]>[0]): Promise<unknown> {
+    // new Promise (not Promise.resolve) so a handler that throws still yields a rejection, as an async method would.
+    return new Promise((resolve) => {
+      resolve(this.generateHandler ? this.generateHandler(opts) : this.scripted(opts));
+    });
+  }
+
+  private scripted(opts: Parameters<AI["generateJson"]>[0]): unknown {
     if (opts.prompt.includes("<question>")) {
       const m = opts.prompt.match(/<source_(\w+) id="S1"[^>]*>\n([\s\S]*?)\n<\/source_\1>/);
       if (!m) return { status: "not_found", answer: "I couldn't find this in your documents.", citations: [] };
-      const quote = m[2]!.split("\n").find((l) => l.trim().length > 0)!.slice(0, 80);
+      const [, , body = ""] = m;
+      const quote = (body.split("\n").find((l) => l.trim().length > 0) ?? "").slice(0, 80);
       return { status: "answered", answer: `According to the document [1].`, citations: [{ id: 1, source: "S1", quote }] };
     }
     if (opts.prompt.includes("<conversation>")) return { query: opts.prompt.split("<latest>")[1]?.split("</latest>")[0] ?? "" };

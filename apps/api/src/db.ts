@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import { optionalRow } from "./lib/rows.js";
 
 /**
  * Storage: SQLite (built into Node, no native deps) in WAL mode.
@@ -150,15 +152,15 @@ export function openDb(dataDir: string, filename = "doclens.db"): DB {
 
 function migrate(db: DB) {
   db.exec(`CREATE TABLE IF NOT EXISTS schema_version (v INTEGER NOT NULL)`);
-  const row = db.prepare(`SELECT v FROM schema_version`).get() as { v: number } | undefined;
-  let v = row?.v ?? 0;
+  const row = optionalRow(z.object({ v: z.number() }), "schema_version", db.prepare(`SELECT v FROM schema_version`).get());
   if (!row) db.prepare(`INSERT INTO schema_version (v) VALUES (0)`).run();
-  while (v < MIGRATIONS.length) {
+  const applied = row?.v ?? 0;
+  for (const [i, sql] of MIGRATIONS.entries()) {
+    if (i < applied) continue;
     tx(db, () => {
-      db.exec(MIGRATIONS[v]!);
-      db.prepare(`UPDATE schema_version SET v = ?`).run(v + 1);
+      db.exec(sql);
+      db.prepare(`UPDATE schema_version SET v = ?`).run(i + 1);
     });
-    v++;
   }
 }
 

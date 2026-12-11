@@ -2,13 +2,13 @@ import { Router } from "express";
 import { rateLimit } from "express-rate-limit";
 import { z } from "zod";
 import { dummyHash, hashPassword, verifyPassword } from "../auth/password.js";
-import { SESSION_COOKIE, createSession, destroySession, requireUser, setSessionCookie, uid } from "../auth/sessions.js";
+import { SESSION_COOKIE, createSession, currentUser, destroySession, requireUser, sessionToken, setSessionCookie, uid } from "../auth/sessions.js";
 import type { Ctx } from "../context.js";
 import { HttpError, badRequest } from "../lib/errors.js";
 import * as repo from "../repo.js";
 
 const Credentials = z.object({
-  email: z.string().trim().toLowerCase().email("Enter a valid email address.").max(254),
+  email: z.string().trim().toLowerCase().pipe(z.email("Enter a valid email address.").max(254)),
   password: z.string().min(8, "Use at least 8 characters.").max(200),
 });
 
@@ -48,7 +48,7 @@ export function authRoutes(ctx: Ctx) {
   });
 
   r.post("/logout", (req, res) => {
-    destroySession(ctx.db, req.cookies?.[SESSION_COOKIE]);
+    destroySession(ctx.db, sessionToken(req));
     res.clearCookie(SESSION_COOKIE, { path: "/" });
     res.json({ ok: true });
   });
@@ -60,7 +60,7 @@ export function authRoutes(ctx: Ctx) {
   /** Delete the account and everything in it. Requires the password again. */
   r.delete("/account", requireUser, limiter, async (req, res) => {
     const body = z.object({ password: z.string() }).safeParse(req.body);
-    const user = repo.findUserByEmail(ctx.db, req.user!.email);
+    const user = repo.findUserByEmail(ctx.db, currentUser(req).email);
     if (!body.success || !user || !(await verifyPassword(body.data.password, user.passwordHash))) {
       throw new HttpError(401, "Password is incorrect.", "bad_credentials");
     }

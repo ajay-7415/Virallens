@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import type { NextFunction, Request, Response } from "express";
+import { z } from "zod";
 import type { DB } from "../db.js";
 import { unauthorized } from "../lib/errors.js";
 import { now, sha256 } from "../lib/ids.js";
+import { optionalRow } from "../lib/rows.js";
 
 export const SESSION_COOKIE = "dl_session";
 const TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -24,15 +26,21 @@ export function destroySession(db: DB, token: string | undefined) {
   if (token) db.prepare(`DELETE FROM sessions WHERE token_hash = ?`).run(sha256(token));
 }
 
+const sessionRow = z.object({ userId: z.string(), email: z.string(), expiresAt: z.number() });
+
 export function lookupSession(db: DB, token: string | undefined): { userId: string; email: string } | null {
   if (!token) return null;
-  const row = db
-    .prepare(
-      `SELECT s.user_id AS userId, u.email AS email, s.expires_at AS expiresAt
-         FROM sessions s JOIN users u ON u.id = s.user_id
-        WHERE s.token_hash = ?`,
-    )
-    .get(sha256(token)) as { userId: string; email: string; expiresAt: number } | undefined;
+  const row = optionalRow(
+    sessionRow,
+    "session",
+    db
+      .prepare(
+        `SELECT s.user_id AS userId, u.email AS email, s.expires_at AS expiresAt
+           FROM sessions s JOIN users u ON u.id = s.user_id
+          WHERE s.token_hash = ?`,
+      )
+      .get(sha256(token)),
+  );
   if (!row) return null;
   if (row.expiresAt < now()) {
     destroySession(db, token);
@@ -57,21 +65,33 @@ declare module "express-serve-static-core" {
   }
 }
 
+const SessionCookie = z.object({ [SESSION_COOKIE]: z.string().min(1) });
+
+/** The session token from the request's cookies, if present. `req.cookies` is untyped, so check it. */
+export function sessionToken(req: Request): string | undefined {
+  const parsed = SessionCookie.safeParse(req.cookies);
+  return parsed.success ? parsed.data[SESSION_COOKIE] : undefined;
+}
+
 export function sessionMiddleware(db: DB) {
   return (req: Request, _res: Response, next: NextFunction) => {
-    const user = lookupSession(db, req.cookies?.[SESSION_COOKIE]);
+    const user = lookupSession(db, sessionToken(req));
     if (user) req.user = user;
     next();
   };
 }
 
 export function requireUser(req: Request, _res: Response, next: NextFunction) {
-  if (!req.user) return next(unauthorized());
-  next();
+  next(req.user ? undefined : unauthorized());
+}
+
+/** The authenticated user. Only call behind requireUser; throws 401 otherwise. */
+export function currentUser(req: Request): { userId: string; email: string } {
+  if (!req.user) throw unauthorized();
+  return req.user;
 }
 
 /** The authenticated user's id. Only call behind requireUser. */
 export function uid(req: Request): string {
-  if (!req.user) throw unauthorized();
-  return req.user.userId;
+  return currentUser(req).userId;
 }

@@ -14,4 +14,4 @@ export function tableToText(rows: string[][]): string {
   return rows.map((r) => `| ${r.map((c) => c.replace(/\|/g, "/").trim()).join(" | ")} |`).join("\n");
 }
 
-export const collapseWs = (s: string) => s.replace(/[ \t ]+/g, " ").trim();
+export const collapseWs = (s: string) => s.replace(/[ \t\u00a0]+/g, " ").trim();

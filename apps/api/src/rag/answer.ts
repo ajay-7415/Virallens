@@ -149,7 +149,8 @@ export function finalize(out: z.infer<typeof ModelOutput>, passages: Retrieved[]
     return `[${order.indexOf(n) + 1}]`;
   });
   answer = answer.replace(/[ \t]+([.,;:])/g, "$1").trim();
-  const citations = order.map((n, i) => ({ ...byMarker.get(n)!, n: i + 1 }));
+  // Every n in `order` passed byMarker.has(n) above, so nothing is dropped here.
+  const citations = order.flatMap((n) => byMarker.get(n) ?? []).map((c, i) => ({ ...c, n: i + 1 }));
   if (out.status !== "not_found") answer = markUncited(answer);
 
   let status: AnswerStatus = out.status;
@@ -172,7 +173,7 @@ export function markUncited(answer: string): string {
     .map((line) => {
       if (/^\s*```/.test(line)) inCode = !inCode;
       if (inCode || /^\s*(#|\||```)/.test(line) || !line.trim()) return line;
-      const prefix = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*/)![0];
+      const prefix = /^\s*(?:[-*+]|\d+[.)])?\s*/.exec(line)?.[0] ?? ""; // all-optional pattern: always matches
       const body = line.slice(prefix.length);
       const sentences = body.split(/(?<=[.!?])\s+(?=["“(]?[A-Z0-9])/);
       return (
@@ -245,8 +246,7 @@ export function quoteInSource(quote: string, source: string): boolean {
   for (let i = 0; i + Math.min(win, st.length) <= st.length; i++) {
     const have = new Map(want);
     let hit = 0;
-    for (let j = i; j < Math.min(st.length, i + win); j++) {
-      const t = st[j]!;
+    for (const t of st.slice(i, i + win)) {
       const c = have.get(t);
       if (c) {
         hit++;

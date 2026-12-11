@@ -59,13 +59,15 @@ function vectorsFor(db: DB, userId: string): VecSet {
   const rows = repo.loadVectors(db, userId);
   const dim = rows[0]?.vec.length ?? 0;
   const matrix = new Float32Array(rows.length * dim);
-  rows.forEach((r, i) => matrix.set(r.vec, i * dim));
+  for (const [i, r] of rows.entries()) matrix.set(r.vec, i * dim);
   const ids = rows.map((r) => r.id);
   const docIds = rows.map((r) => r.documentId);
   const set: VecSet = { gen, ids, docIds, dim, matrix, bytes: matrix.byteLength + ids.length * 64 };
   if (set.bytes <= budgetBytes) {
-    while (cachedBytes + set.bytes > budgetBytes && cache.size) {
-      const [oldest, v] = cache.entries().next().value!;
+    while (cachedBytes + set.bytes > budgetBytes) {
+      const first = cache.entries().next(); // Map iterates in insertion order: oldest first
+      if (first.done) break;
+      const [oldest, v] = first.value;
       cache.delete(oldest);
       cachedBytes -= v.bytes;
     }
@@ -100,9 +102,9 @@ export async function retrieve(
   if (vs.ids.length) {
     const q = await ai.embedQuery(query);
     const scored: { id: number; s: number }[] = [];
-    for (let i = 0; i < vs.ids.length; i++) {
-      if (docSet && !docSet.has(vs.docIds[i]!)) continue;
-      scored.push({ id: vs.ids[i]!, s: dot(q, vs.matrix, i * vs.dim, vs.dim) });
+    for (const [i, id] of vs.ids.entries()) {
+      if (docSet && !docSet.has(vs.docIds[i] ?? "")) continue; // docIds is parallel to ids
+      scored.push({ id, s: dot(q, vs.matrix, i * vs.dim, vs.dim) });
     }
     scored.sort((a, b) => b.s - a.s);
     semantic = scored.slice(0, CANDIDATES).map((x) => x.id);
@@ -127,7 +129,7 @@ export async function retrieve(
 function dot(q: Float32Array, m: Float32Array, offset: number, dim: number) {
   let s = 0;
   const n = Math.min(q.length, dim);
-  for (let i = 0; i < n; i++) s += q[i]! * m[offset + i]!;
+  for (let i = 0; i < n; i++) s += (q[i] ?? 0) * (m[offset + i] ?? 0); // in bounds by construction
   return s;
 }
 

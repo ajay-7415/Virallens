@@ -1,8 +1,10 @@
 import mammoth from "mammoth";
+import { z } from "zod";
 import { type Block, type Extracted, collapseWs } from "./blocks.js";
 import { extractPdf } from "./pdf.js";
 
-export type Kind = "pdf" | "docx" | "text" | "markdown" | "csv";
+export const KindSchema = z.enum(["pdf", "docx", "text", "markdown", "csv"]);
+export type Kind = z.infer<typeof KindSchema>;
 
 export const ACCEPTED = ".pdf, .docx, .txt, .md, .csv";
 
@@ -42,7 +44,7 @@ export async function extract(kind: Kind, buf: Buffer): Promise<Extracted> {
       return { blocks: [{ kind: "table", rows: parseCsv(buf.toString("utf8")), page: null }], pageCount: null, warnings: [] };
     case "markdown":
     case "text":
-      return { blocks: textToBlocks(buf.toString("utf8").replace(/^﻿/, "")), pageCount: null, warnings: [] };
+      return { blocks: textToBlocks(buf.toString("utf8").replace(/^\uFEFF/, "")), pageCount: null, warnings: [] };
   }
 }
 
@@ -69,12 +71,12 @@ const stripTags = (s: string) => collapseWs(decode(s.replace(/<br\s*\/?>/gi, " "
 export function htmlToBlocks(html: string): Block[] {
   const blocks: Block[] = [];
   const re = /<(h[1-6]|p|table|li)\b[^>]*>([\s\S]*?)<\/\1>/gi;
-  for (const m of html.matchAll(re)) {
-    const tag = m[1]!.toLowerCase();
-    const inner = m[2]!;
+  // Capture groups here are non-optional, so they always match; the "" defaults only satisfy the types.
+  for (const [, tagName = "", inner = ""] of html.matchAll(re)) {
+    const tag = tagName.toLowerCase();
     if (tag === "table") {
-      const rows = [...inner.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map((r) =>
-        [...r[1]!.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((c) => stripTags(c[1]!)),
+      const rows = [...inner.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)].map(([, tr = ""]) =>
+        [...tr.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(([, cell = ""]) => stripTags(cell)),
       );
       if (rows.length) blocks.push({ kind: "table", rows, page: null });
     } else {
@@ -105,7 +107,7 @@ export function textToBlocks(src: string): Block[] {
   };
   for (const raw of lines) {
     const line = raw.trimEnd();
-    const h = line.match(/^(#{1,6})\s+(.*)$/);
+    const h = /^(#{1,6})\s+(.*)$/.exec(line);
     if (/^\s*\|.*\|\s*$/.test(line)) {
       flushPara();
       if (!/^\s*\|?[\s:|-]+\|?\s*$/.test(line)) {
@@ -116,7 +118,8 @@ export function textToBlocks(src: string): Block[] {
     flushTable();
     if (h) {
       flushPara();
-      blocks.push({ kind: "heading", text: h[2]!.trim(), level: h[1]!.length, page: null });
+      const [, hashes = "", title = ""] = h;
+      blocks.push({ kind: "heading", text: title.trim(), level: hashes.length, page: null });
     } else if (!line.trim()) {
       flushPara();
     } else {
@@ -135,9 +138,9 @@ export function parseCsv(src: string): string[][] {
   let row: string[] = [];
   let cell = "";
   let quoted = false;
-  const s = src.replace(/^﻿/, "");
+  const s = src.replace(/^\uFEFF/, "");
   for (let i = 0; i < s.length; i++) {
-    const c = s[i]!;
+    const c = s.charAt(i);
     if (quoted) {
       if (c === '"' && s[i + 1] === '"') {
         cell += '"';

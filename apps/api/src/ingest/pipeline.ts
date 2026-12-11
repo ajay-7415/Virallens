@@ -1,10 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DB } from "../db.js";
-import { log } from "../lib/log.js";
+import { log, outsideRequest } from "../lib/log.js";
 import type { AI } from "../rag/ai.js";
 import * as repo from "../repo.js";
-import type { Kind } from "./extract.js";
+import { type Kind, KindSchema } from "./extract.js";
 import * as jobs from "./jobs-repo.js";
 import { generateOverview } from "./overview.js";
 import { summarizePages } from "./pdf.js";
@@ -70,28 +70,39 @@ export class IngestQueue {
   }
 
   private pump() {
-    while (this.running < this.concurrency && this.queue.length) {
-      const id = this.queue.shift()!;
+    while (this.running < this.concurrency) {
+      const id = this.queue.shift();
+      if (id === undefined) return;
       this.running++;
-      this.process(id)
-        .catch((err) => log.error("ingest.unhandled", { versionId: id, err: String(err) }))
-        .finally(() => {
-          this.running--;
-          this.pump();
-          if (this.running === 0 && this.queue.length === 0) this.idleWaiters.splice(0).forEach((r) => r());
-        });
+      // Jobs outlive the upload request that enqueued them (and later jobs are
+      // started from earlier jobs' completions), so don't tag their logs with
+      // whichever request happened to call pump().
+      void outsideRequest(() =>
+        this.process(id)
+          .catch((err: unknown) => {
+            log.error("ingest.unhandled", { versionId: id, err: errClass(err) });
+          })
+          .finally(() => {
+            this.running--;
+            this.pump();
+            if (this.running === 0 && this.queue.length === 0) for (const r of this.idleWaiters.splice(0)) r();
+          }),
+      );
     }
   }
 
   private async process(versionId: string) {
     const job = jobs.getVersionForJob(this.db, versionId);
     const file = this.stagedPath(versionId);
-    if (!job) return void (await this.cleanup(file)); // document deleted meanwhile
+    if (!job) {
+      await this.cleanup(file); // document deleted meanwhile
+      return;
+    }
     const started = Date.now();
     jobs.setVersionStatus(this.db, versionId, "processing");
 
     try {
-      const kind = (await fs.readFile(file + ".kind", "utf8")) as Kind;
+      const kind = KindSchema.parse((await fs.readFile(file + ".kind", "utf8")).trim());
       const data = await fs.readFile(file);
       // Parsing runs in a worker thread so a huge PDF can't stall other users' requests.
       const ex = await this.pool.run(kind, data);
@@ -120,7 +131,11 @@ export class IngestQueue {
       const live = repo.activateVersion(
         this.db,
         { userId: job.userId, documentId: job.documentId, versionId, version: job.version },
-        chunks.map((c, i) => ({ ...c, embedding: embeddings[i]! })),
+        chunks.map((c, i) => {
+          const embedding = embeddings[i];
+          if (!embedding) throw new Error(`Embedding count mismatch: ${embeddings.length} for ${chunks.length} chunks`);
+          return { ...c, embedding };
+        }),
       );
       log.info("ingest.done", {
         versionId,
@@ -140,18 +155,7 @@ export class IngestQueue {
         }
       }
     } catch (err) {
-      const message =
-        err instanceof UserFacingError
-          ? err.message
-          : (err as Error)?.name === "AIUnavailableError"
-            ? "The AI service is unavailable right now (quota or key problem), so this file couldn't be indexed. Try again later."
-            : (err as Error)?.name === "PasswordException"
-            ? "This PDF is password-protected. Remove the password and upload it again."
-            : (err as Error)?.name === "TimeoutError"
-              ? "This file took too long to process. If it's very large, try splitting it."
-              : (err as Error)?.name === "InvalidPDFException"
-              ? "This file isn't a valid PDF (it may be damaged)."
-              : "Processing failed. Please try again; if it keeps failing, the file may be damaged or password-protected.";
+      const message = userMessageFor(err);
       log.error("ingest.failed", { versionId, err: errClass(err) });
       if (jobs.getVersionForJob(this.db, versionId)) {
         jobs.setVersionStatus(this.db, versionId, "failed", { error: message });
@@ -174,6 +178,24 @@ export class IngestQueue {
 }
 
 export class UserFacingError extends Error {}
+
+/** Map an ingestion failure to a message written for the user. Matches on error class name only. */
+function userMessageFor(err: unknown): string {
+  if (err instanceof UserFacingError) return err.message;
+  const name = err instanceof Error ? err.name : "";
+  switch (name) {
+    case "AIUnavailableError":
+      return "The AI service is unavailable right now (quota or key problem), so this file couldn't be indexed. Try again later.";
+    case "PasswordException":
+      return "This PDF is password-protected. Remove the password and upload it again.";
+    case "TimeoutError":
+      return "This file took too long to process. If it's very large, try splitting it.";
+    case "InvalidPDFException":
+      return "This file isn't a valid PDF (it may be damaged).";
+    default:
+      return "Processing failed. Please try again; if it keeps failing, the file may be damaged or password-protected.";
+  }
+}
 
 /** Error class + message, never content. PDF.js messages are about structure, not text. */
 const errClass = (err: unknown) => (err instanceof Error ? `${err.name}: ${err.message.slice(0, 200)}` : "unknown");

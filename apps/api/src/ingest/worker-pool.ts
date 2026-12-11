@@ -9,6 +9,11 @@ export interface ExtractResult {
   warnings: string[];
 }
 
+/** What extract-worker.ts posts back for each job. */
+export type WorkerReply =
+  | { id: number; ok: true; result: ExtractResult }
+  | { id: number; ok: false; error: { name: string; message: string } };
+
 interface Task {
   id: number;
   kind: Kind;
@@ -72,14 +77,16 @@ export class ExtractPool {
   private spawn(): Slot {
     const slot: Slot = { worker: new Worker(this.entry, { execArgv: this.execArgv }), task: null, timer: null };
     slot.worker.unref();
-    slot.worker.on("message", (msg: { id: number; ok: boolean; result?: ExtractResult; error?: { name: string; message: string } }) => {
+    slot.worker.on("message", (msg: WorkerReply) => {
       const t = slot.task;
       if (!t || t.id !== msg.id) return;
       this.finish(slot);
-      if (msg.ok) t.resolve(msg.result!);
-      else t.reject(new WorkerError(msg.error!.name, msg.error!.message));
+      if (msg.ok) t.resolve(msg.result);
+      else t.reject(new WorkerError(msg.error.name, msg.error.message));
     });
-    slot.worker.on("error", (err) => this.fail(slot, err instanceof Error ? err : new Error(String(err))));
+    slot.worker.on("error", (err) => {
+      this.fail(slot, err instanceof Error ? err : new Error(String(err)));
+    });
     slot.worker.on("exit", (code) => {
       if (slot.task) this.fail(slot, new Error(`Extraction worker exited (${code})`));
       else this.slots = this.slots.filter((s) => s !== slot);
@@ -90,15 +97,13 @@ export class ExtractPool {
 
   private dispatch() {
     while (this.queue.length) {
-      let slot = this.slots.find((s) => !s.task);
-      if (!slot) {
-        if (this.slots.length >= this.size) return;
-        slot = this.spawn();
-      }
-      const task = this.queue.shift()!;
+      const slot = this.slots.find((s) => !s.task) ?? (this.slots.length < this.size ? this.spawn() : null);
+      if (!slot) return;
+      const task = this.queue.shift();
+      if (!task) return;
       slot.task = task;
       slot.timer = setTimeout(() => {
-        this.fail(slot!, new WorkerError("TimeoutError", `Extraction took longer than ${this.timeoutMs / 1000}s`));
+        this.fail(slot, new WorkerError("TimeoutError", `Extraction took longer than ${this.timeoutMs / 1000}s`));
       }, this.timeoutMs);
       // Copy into a standalone ArrayBuffer and transfer it (no second copy across threads).
       const ab = task.data.buffer.slice(task.data.byteOffset, task.data.byteOffset + task.data.byteLength) as ArrayBuffer;
@@ -110,7 +115,9 @@ export class ExtractPool {
     if (slot.timer) clearTimeout(slot.timer);
     slot.timer = null;
     slot.task = null;
-    queueMicrotask(() => this.dispatch());
+    queueMicrotask(() => {
+      this.dispatch();
+    });
   }
 
   /** Task failed hard: reject it, kill the worker (it may be wedged), let dispatch spawn a fresh one. */
@@ -121,6 +128,8 @@ export class ExtractPool {
     this.slots = this.slots.filter((s) => s !== slot);
     void slot.worker.terminate();
     t?.reject(err);
-    queueMicrotask(() => this.dispatch());
+    queueMicrotask(() => {
+      this.dispatch();
+    });
   }
 }

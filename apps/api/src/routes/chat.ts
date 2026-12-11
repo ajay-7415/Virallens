@@ -8,9 +8,9 @@ import { ask } from "../rag/chat.js";
 import * as repo from "../repo.js";
 
 const Ask = z.object({
-  conversationId: z.string().uuid().optional(),
+  conversationId: z.uuid().optional(),
   question: z.string().trim().min(1, "Ask a question.").max(4000, "Keep questions under 4,000 characters."),
-  documentIds: z.array(z.string().uuid()).max(200).optional(),
+  documentIds: z.array(z.uuid()).max(200).optional(),
 });
 
 export function chatRoutes(ctx: Ctx) {
@@ -20,7 +20,7 @@ export function chatRoutes(ctx: Ctx) {
   const askLimiter = rateLimit({
     windowMs: 60 * 1000,
     limit: ctx.cfg.NODE_ENV === "test" ? 1000 : 20,
-    keyGenerator: (req) => req.user!.userId,
+    keyGenerator: (req) => uid(req),
     message: { error: { code: "rate_limited", message: "You're asking very quickly. Wait a moment and try again." } },
   });
 

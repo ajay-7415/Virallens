@@ -55,8 +55,8 @@ export function chunkBlocks(blocks: Block[]): Chunk[] {
       text,
       flagged: looksLikeInjection(text),
     });
-    const last = units[units.length - 1]!;
-    units = carryOverlap && last.isProse && last.text.length <= OVERLAP_MAX ? [last] : [];
+    const last = units.at(-1); // non-empty: checked at the top
+    units = carryOverlap && last?.isProse && last.text.length <= OVERLAP_MAX ? [last] : [];
     size = units.reduce((s, u) => s + u.text.length, 0);
     sectionHeading = headingPath();
   };
@@ -76,7 +76,7 @@ export function chunkBlocks(blocks: Block[]): Chunk[] {
   for (const b of blocks) {
     if (b.kind === "heading") {
       if (b.level <= 2) flush(false);
-      while (headingStack.length && headingStack[headingStack.length - 1]!.level >= b.level) headingStack.pop();
+      while ((headingStack.at(-1)?.level ?? 0) >= b.level) headingStack.pop();
       headingStack.push({ level: b.level, text: b.text.slice(0, 120) });
       if (size === 0) sectionHeading = headingPath();
       else push({ text: b.text, page: b.page, isProse: false });
@@ -94,7 +94,8 @@ export function chunkBlocks(blocks: Block[]): Chunk[] {
       continue;
     }
     const [head, ...rest] = b.rows;
-    const header = tableToText([head!]);
+    if (!head) continue; // unreachable: an empty table fits in one chunk above
+    const header = tableToText([head]);
     if (size + header.length > TARGET) flush(false);
     push({ text: header, page: b.page, isProse: false, tableHeader: header });
     for (const row of rest) push({ text: tableToText([row]), page: b.page, isProse: false, tableHeader: header });

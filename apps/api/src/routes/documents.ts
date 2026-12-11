@@ -29,7 +29,7 @@ export function documentRoutes(ctx: Ctx) {
   const uploadLimiter = rateLimit({
     windowMs: 60 * 60 * 1000,
     limit: ctx.cfg.NODE_ENV === "test" ? 1000 : 100,
-    keyGenerator: (req) => req.user!.userId,
+    keyGenerator: (req) => uid(req),
     message: { error: { code: "rate_limited", message: "Upload limit reached. Try again later." } },
   });
 
@@ -68,7 +68,7 @@ export function documentRoutes(ctx: Ctx) {
     if (!req.file) throw badRequest(`Choose a file to upload (${ACCEPTED}).`);
     const fields = z
       .object({
-        replaceDocumentId: z.string().uuid().optional(),
+        replaceDocumentId: z.uuid().optional(),
         keepBoth: z.enum(["true", "false"]).optional(),
       })
       .safeParse(req.body);
