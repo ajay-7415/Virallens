@@ -213,7 +213,11 @@ describe("Workspace: document polling", () => {
   it("stops polling when the overview failed, instead of polling forever", async () => {
     m.documents.mockResolvedValue({ documents: [doc({ overview: null, overviewStatus: "failed" })] });
     await renderWorkspace();
-    await new Promise((r) => setTimeout(r, 2600)); // longer than one 2s poll interval
-    expect(m.documents).toHaveBeenCalledTimes(1);
-  });
+    // Assert "no further polls", not "exactly one call": how many loads happen
+    // before the first render settles isn't the behaviour under test, and
+    // counting them made this flaky on slower machines.
+    const afterLoad = m.documents.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 4500)); // two 2s poll intervals, with slack
+    expect(m.documents.mock.calls.length).toBe(afterLoad);
+  }, 10_000);
 });
