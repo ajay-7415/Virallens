@@ -30,13 +30,20 @@ Models (all configurable in `.env`): `gemini-3.6-flash` writes answers (`gemini-
 ### Measuring answer quality
 
 ```bash
-npm run eval              # real Gemini; golden set of 19 questions → docs/eval.md
+npm run eval -- --delay=4000   # real Gemini; golden set of 19 questions → docs/eval.md
 ```
 
 Kept out of `npm test` because it calls the real model. It checks retrieval recall@12,
 answer accuracy on key facts, correct refusals for questions the documents can't answer,
-the citation-verified rate, and leaks of stale-version or prompt-injected content. See
-[`docs/eval.md`](docs/eval.md).
+citation-verified and claim-supported rates, and leaks of stale-version or
+prompt-injected content. A run where any question errors is invalid and publishes no
+scores.
+
+**Status:** no complete run yet. The free-tier key used during the build ran out of
+quota partway through. In the partial run, 13 of the 14 questions that ran passed. The
+one failure was withheld as unverified, not shown as a wrong fact. In an earlier
+attempt, retrieval found the evidence passage for 15 of 15 answerable questions. The
+details, including the likely cause of the failure, are in [`docs/eval.md`](docs/eval.md).
 
 ## How it works
 
@@ -111,9 +118,9 @@ one they need to check.
 - **Multi-node deployment.** SQLite and in-memory vectors are deliberately single-node.
 - **A reranker.** A cross-encoder or LLM reranker reorders retrieved passages, so it only
   helps when the right passage is retrieved but ranked too low to be used. The eval
-  measures exactly that (recall@12), and it shows no such misses on our golden set (see
-  [`docs/eval.md`](docs/eval.md)). A reranker would add a model call and latency per question
-  to fix a problem we can't yet observe. If recall drops on real documents, it's the
+  measures exactly that (recall@12), and in the runs so far it found the evidence passage for
+  15 of 15 answerable questions (see [`docs/eval.md`](docs/eval.md)). A reranker would add a
+  model call and latency per question to fix a problem we haven't observed. If recall drops on real documents, it's the
   next lever.
 
 ## Biggest risks
