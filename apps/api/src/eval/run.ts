@@ -12,7 +12,8 @@
  * error is not a wrong answer and must not be published as one.
  *
  * Metrics
- *   retrieval recall@k   the evidence passage was among the passages retrieved
+ *   retrieval recall@k   the evidence passage was among the passages retrieved for the
+ *                        exact query the chat searched with (follow-ups: the rewritten query)
  *   answer accuracy      answerable case: all expected facts present, no forbidden ones, not refused
  *   refusal accuracy     unanswerable case: status is not_found
  *   false refusals       answerable case answered "not found"
@@ -24,16 +25,17 @@ import os from "node:os";
 import path from "node:path";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import request from "supertest";
+import { z } from "zod";
 import { CSRF_HEADER, createApp, createContext } from "../app.js";
 import { loadConfig } from "../config.js";
 import { norm } from "../rag/answer.js";
 import { retrieve } from "../rag/retrieve.js";
-import { CASES, DOCS, type GoldenCase } from "./golden.js";
+import { CASES, DOCS, type GoldenCase, type GoldenDoc } from "./golden.js";
 
 const K = 12;
 const DELAY_MS = Number(process.argv.find((a) => a.startsWith("--delay="))?.split("=")[1] ?? 0);
 
-async function buildPdf(pages: NonNullable<(typeof DOCS)[number]["pages"]>) {
+async function buildPdf(pages: Extract<GoldenDoc, { kind: "pdf" }>["pages"]) {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   for (const lines of pages) {
@@ -42,6 +44,17 @@ async function buildPdf(pages: NonNullable<(typeof DOCS)[number]["pages"]>) {
   }
   return Buffer.from(await pdf.save());
 }
+
+// The API's response shapes, as far as the eval reads them.
+const SignupRes = z.object({ user: z.object({ id: z.string() }) });
+const UploadRes = z.object({ documentId: z.string() });
+const DocumentsRes = z.object({
+  documents: z.array(z.object({ title: z.string(), current: z.object({ status: z.string(), version: z.number() }).nullable() })),
+});
+const AskRes = z.object({
+  conversationId: z.string(),
+  assistantMessage: z.object({ status: z.string(), content: z.string(), citations: z.array(z.object({ verified: z.boolean() })) }),
+});
 
 interface Result {
   c: GoldenCase;
@@ -62,25 +75,42 @@ async function main() {
   const ctx = createContext(cfg);
   const app = createApp(ctx);
   const agent = request.agent(app);
+
+  // Record the exact text the chat embeds for retrieval. For a follow-up that
+  // is the model-rewritten standalone query, which no outside guess reproduces.
+  // Only this eval's own context is wrapped; the app is unchanged.
+  let searchedQuery: string | null = null;
+  const embedQuery = ctx.ai.embedQuery.bind(ctx.ai);
+  ctx.ai.embedQuery = (text: string) => {
+    searchedQuery = text;
+    return embedQuery(text);
+  };
+  // Read through a function: the assignment happens inside the callback, which
+  // control-flow narrowing can't see, so a direct read would narrow to null.
+  const lastSearchedQuery = (): string | null => searchedQuery;
   const post = (url: string) => agent.post(url).set(CSRF_HEADER, "1");
 
   console.log(`Eval: provider=${cfg.AI_PROVIDER} chat=${cfg.GEMINI_CHAT_MODEL} embed=${cfg.GEMINI_EMBED_MODEL}`);
-  await post("/api/auth/signup").send({ email: "eval@example.test", password: "eval-password-123" }).expect(201);
+  const signup = await post("/api/auth/signup").send({ email: "eval@example.test", password: "eval-password-123" }).expect(201);
+  const userId = SignupRes.parse(signup.body).user.id;
 
   // Upload documents (in order, so v2 replaces v1).
   const docIdByName = new Map<string, string>();
   for (const d of DOCS) {
-    const data = d.kind === "pdf" ? await buildPdf(d.pages!) : Buffer.from(d.body!);
+    const data = d.kind === "pdf" ? await buildPdf(d.pages) : Buffer.from(d.body);
     let req = post("/api/documents");
-    if (d.replaces) req = req.field("replaceDocumentId", docIdByName.get(d.replaces)!);
+    if (d.replaces) {
+      const target = docIdByName.get(d.replaces);
+      if (!target) throw new Error(`${d.filename} replaces ${d.replaces}, which was not uploaded before it`);
+      req = req.field("replaceDocumentId", target);
+    }
     const res = await req.attach("file", data, d.filename);
     if (res.status !== 202) throw new Error(`Upload ${d.filename} failed: ${res.status} ${JSON.stringify(res.body)}`);
-    docIdByName.set(d.filename, res.body.documentId);
+    docIdByName.set(d.filename, UploadRes.parse(res.body).documentId);
     await ctx.queue.idle();
   }
-  const docs = (await agent.get("/api/documents")).body.documents as { title: string; current: { status: string; version: number } | null }[];
+  const { documents: docs } = DocumentsRes.parse((await agent.get("/api/documents")).body);
   for (const d of docs) console.log(`  ${d.title}: ${d.current?.status ?? "not ready"} v${d.current?.version ?? "?"}`);
-  const userId = (ctx.db.prepare(`SELECT id FROM users LIMIT 1`).get() as { id: string }).id;
 
   const convByCase = new Map<string, string>();
   const results: Result[] = [];
@@ -88,17 +118,21 @@ async function main() {
     if (DELAY_MS && results.length) await new Promise((r) => setTimeout(r, DELAY_MS));
     const prev = c.followUpOf ? CASES.find((x) => x.id === c.followUpOf) : undefined;
     const started = Date.now();
+    searchedQuery = null;
     const res = await post("/api/chat").send({ question: c.question, conversationId: prev ? convByCase.get(prev.id) : undefined });
     const ms = Date.now() - started;
     if (res.status !== 200) throw new Error(`Ask ${c.id} failed: ${res.status} ${JSON.stringify(res.body)}`);
-    convByCase.set(c.id, res.body.conversationId);
-    const m = res.body.assistantMessage as { status: string; content: string; citations: { verified: boolean }[] };
+    const { conversationId, assistantMessage: m } = AskRes.parse(res.body);
+    convByCase.set(c.id, conversationId);
 
-    // Recall: approximates the retrieval the chat made (follow-ups include the earlier question).
+    // Recall: replay retrieval with the exact query the chat searched with
+    // (same user, same index state), so follow-ups are measured as they ran.
+    const query = lastSearchedQuery();
     let recall: boolean | null = null;
     const evidence = c.evidence ?? c.expect?.[0];
     if (!c.refusal && evidence) {
-      const passages = await retrieve(ctx.db, ctx.ai, userId, prev ? `${prev.question} ${c.question}` : c.question, { limit: K });
+      if (query === null) throw new Error(`${c.id}: the chat answered without searching, so recall can't be measured`);
+      const passages = await retrieve(ctx.db, ctx.ai, userId, query, { limit: K });
       recall = passages.some((p) => norm(p.text).includes(norm(evidence)));
     }
 
@@ -124,7 +158,7 @@ async function main() {
     return;
   }
   const report = render(results, cfg, fake);
-  console.log("\n" + report.split("\n## Per question")[0]);
+  console.log(`\n${report.split("\n## Per question")[0] ?? ""}`);
   if (fake && !process.argv.includes("--write")) {
     console.log("\n(fake provider: harness smoke test only; docs/eval.md not written)");
     return;
@@ -186,7 +220,7 @@ function render(rs: Result[], cfg: ReturnType<typeof loadConfig>, fake: boolean)
   return lines.join("\n");
 }
 
-main().catch((err) => {
+main().catch((err: unknown) => {
   console.error(err);
   process.exit(1);
 });

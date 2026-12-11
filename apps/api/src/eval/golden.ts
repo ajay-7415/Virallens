@@ -8,15 +8,14 @@
 
 type Line = [x: number, y: number, text: string, size?: number];
 
-export interface GoldenDoc {
+export type GoldenDoc = {
   filename: string;
-  kind: "pdf" | "text";
-  /** PDF: pages of positioned text. Text: the file body. */
-  pages?: Line[][];
-  body?: string;
   /** Upload as a new version of the document previously uploaded with this filename. */
   replaces?: string;
-}
+} & (
+  | { kind: "pdf"; /** Pages of positioned text. */ pages: Line[][] }
+  | { kind: "text"; /** The file body. */ body: string }
+);
 
 export interface GoldenCase {
   id: string;
