@@ -4,10 +4,11 @@ import type { DB } from "../db.js";
 import { log } from "../lib/log.js";
 import type { AI } from "../rag/ai.js";
 import * as repo from "../repo.js";
-import { chunkBlocks } from "./chunk.js";
-import { type Kind, extract } from "./extract.js";
+import type { Kind } from "./extract.js";
+import * as jobs from "./jobs-repo.js";
 import { generateOverview } from "./overview.js";
 import { summarizePages } from "./pdf.js";
+import { ExtractPool } from "./worker-pool.js";
 
 /**
  * Ingestion queue. Uploads are written to a staging dir, processed here
@@ -26,7 +27,12 @@ export class IngestQueue {
     private ai: AI,
     private stagingDir: string,
     private concurrency = 2,
+    private pool = new ExtractPool(),
   ) {}
+
+  close() {
+    return this.pool.close();
+  }
 
   stagedPath(versionId: string) {
     return path.join(this.stagingDir, `${versionId}.upload`);
@@ -45,12 +51,12 @@ export class IngestQueue {
 
   /** Re-queue versions left unfinished by a crash/restart. */
   async resume() {
-    for (const { id } of repo.listUnfinishedVersions(this.db)) {
+    for (const { id } of jobs.listUnfinishedVersions(this.db)) {
       try {
         await fs.access(this.stagedPath(id));
         this.enqueue(id);
       } catch {
-        repo.setVersionStatus(this.db, id, "failed", {
+        jobs.setVersionStatus(this.db, id, "failed", {
           error: "Processing was interrupted and the upload is no longer available. Please upload the file again.",
         });
       }
@@ -78,17 +84,18 @@ export class IngestQueue {
   }
 
   private async process(versionId: string) {
-    const job = repo.getVersionForJob(this.db, versionId);
+    const job = jobs.getVersionForJob(this.db, versionId);
     const file = this.stagedPath(versionId);
     if (!job) return void (await this.cleanup(file)); // document deleted meanwhile
     const started = Date.now();
-    repo.setVersionStatus(this.db, versionId, "processing");
+    jobs.setVersionStatus(this.db, versionId, "processing");
 
     try {
       const kind = (await fs.readFile(file + ".kind", "utf8")) as Kind;
       const data = await fs.readFile(file);
-      const ex = await extract(kind, data);
-      const chunks = chunkBlocks(ex.blocks);
+      // Parsing runs in a worker thread so a huge PDF can't stall other users' requests.
+      const ex = await this.pool.run(kind, data);
+      const chunks = ex.chunks;
       const warnings = [...ex.warnings];
 
       if (chunks.length === 0) {
@@ -109,7 +116,7 @@ export class IngestQueue {
         chunks.map((c) => ({ title: job.title, text: c.heading ? `${c.heading}\n${c.text}` : c.text })),
       );
 
-      repo.setVersionStatus(this.db, versionId, "processing", { pageCount: ex.pageCount, warnings });
+      jobs.setVersionStatus(this.db, versionId, "processing", { pageCount: ex.pageCount, warnings });
       const live = repo.activateVersion(
         this.db,
         { userId: job.userId, documentId: job.documentId, versionId, version: job.version },
@@ -126,8 +133,8 @@ export class IngestQueue {
       if (live) {
         // Best-effort: an overview failing must not fail ingestion.
         try {
-          const overview = await generateOverview(this.ai, job.title, repo.sampleVersionText(this.db, versionId, 60_000));
-          repo.setVersionOverview(this.db, versionId, overview);
+          const overview = await generateOverview(this.ai, job.title, jobs.sampleVersionText(this.db, versionId, 60_000));
+          jobs.setVersionOverview(this.db, versionId, overview);
         } catch (err) {
           log.warn("ingest.overview_failed", { versionId, err: errClass(err) });
         }
@@ -138,12 +145,14 @@ export class IngestQueue {
           ? err.message
           : (err as Error)?.name === "PasswordException"
             ? "This PDF is password-protected. Remove the password and upload it again."
-            : (err as Error)?.name === "InvalidPDFException"
+            : (err as Error)?.name === "TimeoutError"
+              ? "This file took too long to process. If it's very large, try splitting it."
+              : (err as Error)?.name === "InvalidPDFException"
               ? "This file isn't a valid PDF (it may be damaged)."
               : "Processing failed. Please try again; if it keeps failing, the file may be damaged or password-protected.";
       log.error("ingest.failed", { versionId, err: errClass(err) });
-      if (repo.getVersionForJob(this.db, versionId)) {
-        repo.setVersionStatus(this.db, versionId, "failed", { error: message });
+      if (jobs.getVersionForJob(this.db, versionId)) {
+        jobs.setVersionStatus(this.db, versionId, "failed", { error: message });
       }
     } finally {
       await this.cleanup(file);
