@@ -420,7 +420,13 @@ export const citationSchema = z.object({
   pageStart: z.number().nullable(),
   pageEnd: z.number().nullable(),
   quote: z.string(),
+  /** The quote was found in the cited passage (server-checked, deterministic). */
   verified: z.boolean(),
+  /**
+   * The quote backs the sentence(s) citing it (model-checked). null = not
+   * checked: quote unverified, check failed, or stored before this existed.
+   */
+  supported: z.boolean().nullable().default(null),
 });
 export type Citation = z.infer<typeof citationSchema>;
 

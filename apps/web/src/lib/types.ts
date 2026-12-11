@@ -49,7 +49,10 @@ export interface Citation {
   pageStart: number | null;
   pageEnd: number | null;
   quote: string;
+  /** The quote was found word for word in the cited passage. */
   verified: boolean;
+  /** The quote supports the sentence citing it (model-checked); null = not checked. */
+  supported: boolean | null;
 }
 
 export type MessageStatus = "answered" | "partial" | "not_found" | "unverified" | "error" | "redacted" | null;

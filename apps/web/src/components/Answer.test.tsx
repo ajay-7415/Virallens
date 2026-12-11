@@ -4,7 +4,7 @@
  * link or image would be an exfiltration channel (the URL leaks data on load or
  * on click). These tests pin that the answer renderer never produces one.
  */
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Citation, Message } from "@/lib/types";
 import { Answer } from "./Answer";
@@ -22,6 +22,7 @@ function citation(n: number, over: Partial<Citation> = {}): Citation {
     pageEnd: 3,
     quote: "rent is due on the first",
     verified: true,
+    supported: null,
     ...over,
   };
 }
@@ -121,6 +122,23 @@ describe("Answer: citation markers", () => {
     const { body } = renderBody("Claim [1].", { citations: [citation(1, { verified: false })] });
     expect(body.querySelectorAll("button")).toHaveLength(1);
     expect(screen.getByText("Not verified")).toBeInTheDocument();
+  });
+
+  it("warns when a found quote doesn't back its claim, and never calls it verified", () => {
+    const { body } = renderBody("Claim [1].", { citations: [citation(1, { verified: true, supported: false })] });
+    const chip = body.querySelector("button");
+    expect(chip).toHaveClass("bg-amber-100");
+    expect(screen.getByText("Doesn't back claim")).toBeInTheDocument();
+    expect(screen.queryByText("Verified")).toBeNull();
+  });
+
+  it("shows a found quote as verified when it supports its claim or wasn't checked", () => {
+    for (const supported of [true, null]) {
+      const { body } = renderBody("Claim [1].", { citations: [citation(1, { supported })] });
+      expect(body.querySelector("button")).toHaveClass("bg-indigo-100");
+      expect(screen.getByText("Verified")).toBeInTheDocument();
+      cleanup();
+    }
   });
 });
 

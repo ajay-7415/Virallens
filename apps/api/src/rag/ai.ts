@@ -166,6 +166,11 @@ export class FakeAI implements AI {
   }
 
   private scripted(opts: Parameters<AI["generateJson"]>[0]): unknown {
+    if (opts.prompt.includes("<claim>")) {
+      // Claim-support check: judge every item supported (override with generateHandler to test failures).
+      const ids = [...opts.prompt.matchAll(/<item_\w+ id="(\d+)">/g)].map(([, id = ""]) => Number(id));
+      return { results: ids.map((id) => ({ id, supported: true })) };
+    }
     if (opts.prompt.includes("<question>")) {
       const m = opts.prompt.match(/<source_(\w+) id="S1"[^>]*>\n([\s\S]*?)\n<\/source_\1>/);
       if (!m) return { status: "not_found", answer: "I couldn't find this in your documents.", citations: [] };

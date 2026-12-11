@@ -7,4 +7,4 @@ import crypto from "node:crypto";
 export const nonce = () => crypto.randomBytes(6).toString("hex");
 
 /** Remove anything that looks like our own delimiter syntax from untrusted text. */
-export const neutralize = (text: string) => text.replace(/<\/?\s*(source|doc|question|conversation|latest)[^>]*>/gi, "");
+export const neutralize = (text: string) => text.replace(/<\/?\s*(source|doc|question|conversation|latest|item|claim|quote)[^>]*>/gi, "");

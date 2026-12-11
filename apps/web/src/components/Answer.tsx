@@ -44,7 +44,7 @@ export function Answer({ message }: { message: Message }) {
           title={`${c.title}${formatPages(c.pageStart, c.pageEnd) ? `, ${formatPages(c.pageStart, c.pageEnd)}` : ""}`}
           className={cx(
             "mx-0.5 inline-flex h-5 min-w-5 -translate-y-px items-center justify-center rounded px-1 align-baseline text-[11px] font-semibold",
-            c.verified ? "bg-indigo-100 text-indigo-700 hover:bg-indigo-200" : "bg-amber-100 text-amber-800 hover:bg-amber-200",
+            isBacked(c) ? "bg-indigo-100 text-indigo-700 hover:bg-indigo-200" : "bg-amber-100 text-amber-800 hover:bg-amber-200",
           )}
         >
           {n}
@@ -93,7 +93,7 @@ export function Answer({ message }: { message: Message }) {
               <span
                 className={cx(
                   "mt-0.5 inline-flex h-5 min-w-5 items-center justify-center rounded px-1 text-[11px] font-semibold",
-                  c.verified ? "bg-indigo-100 text-indigo-700" : "bg-amber-100 text-amber-800",
+                  isBacked(c) ? "bg-indigo-100 text-indigo-700" : "bg-amber-100 text-amber-800",
                 )}
               >
                 {c.n}
@@ -108,7 +108,7 @@ export function Answer({ message }: { message: Message }) {
                 </span>
                 <span className="mt-0.5 block truncate text-slate-600">“{c.quote}”</span>
               </span>
-              <VerifiedBadge verified={c.verified} />
+              <VerifiedBadge citation={c} />
             </button>
           ))}
         </div>
@@ -119,9 +119,28 @@ export function Answer({ message }: { message: Message }) {
   );
 }
 
-function VerifiedBadge({ verified }: { verified: boolean }) {
-  return verified ? (
-    <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-xs text-emerald-700" title="This exact quote was found in the source passage.">
+/** Shown as backed only if the quote is in the source AND wasn't judged not to support its sentence. */
+const isBacked = (c: Citation) => c.verified && c.supported !== false;
+
+function VerifiedBadge({ citation: c }: { citation: Citation }) {
+  if (c.verified && c.supported === false)
+    return (
+      <span
+        className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-xs text-amber-700"
+        title="The quote is in the source, but a check found it doesn't support the statement it's cited for. Read the passage and judge for yourself."
+      >
+        <Icon name="warn" className="size-3.5" /> Doesn&apos;t back claim
+      </span>
+    );
+  return c.verified ? (
+    <span
+      className="mt-0.5 inline-flex shrink-0 items-center gap-1 text-xs text-emerald-700"
+      title={
+        c.supported
+          ? "This exact quote was found in the source passage, and a check found it supports the statement."
+          : "This exact quote was found in the source passage."
+      }
+    >
       <Icon name="check" className="size-3.5" /> Verified
     </span>
   ) : (
@@ -173,11 +192,17 @@ function PassageModal({ citation, onClose }: { citation: Citation; onClose: () =
           <span>Version {citation.version}</span>
           {pages && <span>{pages}</span>}
           {citation.heading && <span className="truncate">{citation.heading}</span>}
-          <VerifiedBadge verified={citation.verified} />
+          <VerifiedBadge citation={citation} />
         </div>
         {!citation.verified && (
           <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900">
             The quote the assistant gave wasn&apos;t found word-for-word in this passage. Read the passage and judge for yourself.
+          </p>
+        )}
+        {citation.verified && citation.supported === false && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-900">
+            This quote is in the passage, but it doesn&apos;t appear to support the statement it was cited for. Read the passage
+            and judge for yourself.
           </p>
         )}
         <blockquote className="rounded-lg border-l-4 border-indigo-300 bg-indigo-50/60 px-3 py-2 text-slate-800">“{citation.quote}”</blockquote>
