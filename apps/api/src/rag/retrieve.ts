@@ -12,29 +12,67 @@ import type { AI } from "./ai.js";
  * and fuse the rankings with Reciprocal Rank Fusion (no score calibration needed).
  *
  * Vector search is brute-force cosine over the user's own chunks, held in
- * memory per user. That's exact (no ANN recall loss) and takes milliseconds
- * at the size of one person's library (~100k chunks); see README for the scale path.
+ * memory per user in a byte-bounded LRU. That's exact (no ANN recall loss)
+ * and fast at the size of one person's library; see README for the scale path.
  */
 
 const CANDIDATES = 40;
 const RRF_K = 60;
 
-interface VecEntry {
-  id: number;
-  documentId: string;
-  vec: Float32Array;
+/** One user's searchable vectors as a single contiguous matrix (row i = chunk ids[i]). */
+interface VecSet {
+  gen: number;
+  ids: number[];
+  docIds: string[];
+  dim: number;
+  matrix: Float32Array;
+  bytes: number;
 }
-const cache = new Map<string, { gen: number; entries: VecEntry[] }>();
 
-function vectorsFor(db: DB, userId: string): VecEntry[] {
+/**
+ * LRU cache bounded by BYTES, not users: one heavy user (100k chunks × 768
+ * dims ≈ 300 MB) must not be able to multiply memory by the user count.
+ * Map insertion order is the LRU order. A set larger than the whole budget is
+ * used for the request and not cached.
+ */
+let budgetBytes = 512 * 1024 * 1024;
+let cachedBytes = 0;
+const cache = new Map<string, VecSet>();
+
+export function configureVectorCache(mb: number) {
+  budgetBytes = Math.max(0, mb) * 1024 * 1024;
+}
+export const vectorCacheStats = () => ({ users: cache.size, bytes: cachedBytes, budgetBytes });
+
+function vectorsFor(db: DB, userId: string): VecSet {
   const gen = repo.userGeneration(userId);
   const hit = cache.get(userId);
-  if (hit && hit.gen === gen) return hit.entries;
-  const entries = repo.loadVectors(db, userId);
-  cache.set(userId, { gen, entries });
-  // Keep memory bounded: drop the oldest-cached users beyond a cap.
-  if (cache.size > 200) cache.delete(cache.keys().next().value!);
-  return entries;
+  if (hit) {
+    cache.delete(userId);
+    cachedBytes -= hit.bytes;
+    if (hit.gen === gen) {
+      cache.set(userId, hit); // most recently used
+      cachedBytes += hit.bytes;
+      return hit;
+    }
+  }
+  const rows = repo.loadVectors(db, userId);
+  const dim = rows[0]?.vec.length ?? 0;
+  const matrix = new Float32Array(rows.length * dim);
+  rows.forEach((r, i) => matrix.set(r.vec, i * dim));
+  const ids = rows.map((r) => r.id);
+  const docIds = rows.map((r) => r.documentId);
+  const set: VecSet = { gen, ids, docIds, dim, matrix, bytes: matrix.byteLength + ids.length * 64 };
+  if (set.bytes <= budgetBytes) {
+    while (cachedBytes + set.bytes > budgetBytes && cache.size) {
+      const [oldest, v] = cache.entries().next().value!;
+      cache.delete(oldest);
+      cachedBytes -= v.bytes;
+    }
+    cache.set(userId, set);
+    cachedBytes += set.bytes;
+  }
+  return set;
 }
 
 export interface Retrieved extends repo.ChunkHit {
@@ -56,12 +94,16 @@ export async function retrieve(
   const lexical = match ? repo.ftsSearch(db, userId, match, CANDIDATES, opts.documentIds) : [];
 
   // Semantic
-  const entries = vectorsFor(db, userId).filter((e) => !docSet || docSet.has(e.documentId));
+  const vs = vectorsFor(db, userId);
   const sims = new Map<number, number>();
   let semantic: number[] = [];
-  if (entries.length) {
+  if (vs.ids.length) {
     const q = await ai.embedQuery(query);
-    const scored = entries.map((e) => ({ id: e.id, s: dot(q, e.vec) }));
+    const scored: { id: number; s: number }[] = [];
+    for (let i = 0; i < vs.ids.length; i++) {
+      if (docSet && !docSet.has(vs.docIds[i]!)) continue;
+      scored.push({ id: vs.ids[i]!, s: dot(q, vs.matrix, i * vs.dim, vs.dim) });
+    }
     scored.sort((a, b) => b.s - a.s);
     semantic = scored.slice(0, CANDIDATES).map((x) => x.id);
     for (const x of scored.slice(0, CANDIDATES)) sims.set(x.id, x.s);
@@ -82,10 +124,10 @@ export async function retrieve(
   return hits.map((h) => ({ ...h, score: score.get(h.id) ?? 0, vectorSim: sims.get(h.id) ?? null }));
 }
 
-function dot(a: Float32Array, b: Float32Array) {
+function dot(q: Float32Array, m: Float32Array, offset: number, dim: number) {
   let s = 0;
-  const n = Math.min(a.length, b.length);
-  for (let i = 0; i < n; i++) s += a[i]! * b[i]!;
+  const n = Math.min(q.length, dim);
+  for (let i = 0; i < n; i++) s += q[i]! * m[offset + i]!;
   return s;
 }
 

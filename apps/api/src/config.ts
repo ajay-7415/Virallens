@@ -11,6 +11,8 @@ const Env = z.object({
   GEMINI_FAST_MODEL: z.string().default("gemini-3.5-flash-lite"),
   GEMINI_EMBED_MODEL: z.string().default("gemini-embedding-2"),
   EMBED_DIM: z.coerce.number().int().default(768),
+  /** Memory budget for cached per-user vectors (LRU by bytes). */
+  VECTOR_CACHE_MB: z.coerce.number().min(0).default(512),
   /** "gemini" in real use; "fake" gives deterministic offline providers for tests. */
   AI_PROVIDER: z.enum(["gemini", "fake"]).default("gemini"),
 });

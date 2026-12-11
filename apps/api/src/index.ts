@@ -12,7 +12,8 @@ const server = app.listen(cfg.API_PORT, "127.0.0.1", () => {
 });
 
 const shutdown = () => {
-  server.close(() => {
+  server.close(async () => {
+    await ctx.queue.close();
     ctx.db.close();
     process.exit(0);
   });

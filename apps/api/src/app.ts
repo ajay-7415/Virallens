@@ -11,6 +11,7 @@ import { IngestQueue } from "./ingest/pipeline.js";
 import { HttpError } from "./lib/errors.js";
 import { log } from "./lib/log.js";
 import { type AI, createAI } from "./rag/ai.js";
+import { configureVectorCache } from "./rag/retrieve.js";
 import { authRoutes } from "./routes/auth.js";
 import { chatRoutes } from "./routes/chat.js";
 import { documentRoutes } from "./routes/documents.js";
@@ -18,6 +19,7 @@ import { documentRoutes } from "./routes/documents.js";
 export const CSRF_HEADER = "x-doclens-csrf";
 
 export function createContext(cfg: Config, deps: { db?: DB; ai?: AI } = {}): Ctx {
+  configureVectorCache(cfg.VECTOR_CACHE_MB);
   const db = deps.db ?? openDb(cfg.DATA_DIR);
   const ai = deps.ai ?? createAI(cfg);
   const queue = new IngestQueue(db, ai, path.join(cfg.DATA_DIR, "staging"));
