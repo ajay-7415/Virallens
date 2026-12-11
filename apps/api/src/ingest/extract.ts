@@ -57,7 +57,9 @@ async function extractDocx(buf: Buffer): Promise<Extracted> {
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " " };
 const decode = (s: string) =>
   s.replace(/&(#x?[0-9a-f]+|\w+);/gi, (m, e: string) => {
-    if (ENTITIES[e]) return ENTITIES[e]!;
+    // Own keys only: `&constructor;` must not resolve to Object.prototype.constructor.
+    const named = Object.hasOwn(ENTITIES, e) ? ENTITIES[e] : undefined;
+    if (named !== undefined) return named;
     if (e.startsWith("#x")) return String.fromCodePoint(parseInt(e.slice(2), 16));
     if (e.startsWith("#")) return String.fromCodePoint(parseInt(e.slice(1), 10));
     return m;

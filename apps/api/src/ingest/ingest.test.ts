@@ -85,6 +85,13 @@ describe("DOCX/HTML, text and CSV", () => {
     ]);
   });
 
+  it("leaves unknown entities literal, even ones named like Object.prototype keys", () => {
+    // Regression: a plain-object lookup resolved `&constructor;` to Object's
+    // constructor and indexed "function Object() { [native code] }" as document text.
+    const [block] = htmlToBlocks("<p>a &constructor; &toString; &amp; b</p>");
+    expect(block).toEqual({ kind: "para", text: "a &constructor; &toString; & b", page: null });
+  });
+
   it("parses markdown headings and tables", () => {
     const blocks = textToBlocks("# Fees\n\nSome intro\ntext.\n\n| Plan | Price |\n|---|---|\n| Basic | $10 |\n");
     expect(blocks).toEqual([
