@@ -142,9 +142,9 @@ export class FakeAI implements AI {
   async generateJson(opts: Parameters<AI["generateJson"]>[0]) {
     if (this.generateHandler) return this.generateHandler(opts);
     if (opts.prompt.includes("<question>")) {
-      const m = opts.prompt.match(/<source id="S1"[^>]*>\n([\s\S]*?)\n<\/source>/);
+      const m = opts.prompt.match(/<source_(\w+) id="S1"[^>]*>\n([\s\S]*?)\n<\/source_\1>/);
       if (!m) return { status: "not_found", answer: "I couldn't find this in your documents.", citations: [] };
-      const quote = m[1]!.split("\n").find((l) => l.trim().length > 0)!.slice(0, 80);
+      const quote = m[2]!.split("\n").find((l) => l.trim().length > 0)!.slice(0, 80);
       return { status: "answered", answer: `According to the document [1].`, citations: [{ id: 1, source: "S1", quote }] };
     }
     if (opts.prompt.includes("<conversation>")) return { query: opts.prompt.split("<latest>")[1]?.split("</latest>")[0] ?? "" };
