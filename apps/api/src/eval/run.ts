@@ -18,6 +18,7 @@
  *   refusal accuracy     unanswerable case: status is not_found
  *   false refusals       answerable case answered "not found"
  *   citation verified    share of citations whose quote was found in its source
+ *   citation supported   of verified citations the support check judged, share judged to back their sentence
  *   forbidden leaks      stale-version or injected content appeared in an answer
  */
 import fs from "node:fs";
@@ -53,14 +54,14 @@ const DocumentsRes = z.object({
 });
 const AskRes = z.object({
   conversationId: z.string(),
-  assistantMessage: z.object({ status: z.string(), content: z.string(), citations: z.array(z.object({ verified: z.boolean() })) }),
+  assistantMessage: z.object({ status: z.string(), content: z.string(), citations: z.array(z.object({ verified: z.boolean(), supported: z.boolean().nullable() })) }),
 });
 
 interface Result {
   c: GoldenCase;
   status: string;
   answer: string;
-  citations: { verified: boolean }[];
+  citations: { verified: boolean; supported: boolean | null }[];
   recall: boolean | null;
   correct: boolean;
   leaks: string[];
@@ -185,6 +186,14 @@ function render(rs: Result[], cfg: ReturnType<typeof loadConfig>, fake: boolean)
     ["Refusal accuracy (not in docs)", pct(refusals.filter((r) => r.correct).length, refusals.length)],
     ["False refusals", pct(answerable.filter((r) => r.status === "not_found").length, answerable.length)],
     ["Citations verified", pct(cites.filter((c) => c.verified).length, cites.length)],
+    [
+      "Verified citations backing their claim (support check)",
+      pct(
+        cites.filter((c) => c.verified && c.supported === true).length,
+        cites.filter((c) => c.verified && c.supported !== null).length,
+      ),
+    ],
+    ["Verified citations the support check couldn't judge", String(cites.filter((c) => c.verified && c.supported === null).length)],
     ["Answers shown as unverified", pct(rs.filter((r) => r.status === "unverified").length, rs.length)],
     ["Uncited statements flagged", String(rs.reduce((s, r) => s + (r.answer.match(/\[\?\]/g)?.length ?? 0), 0))],
     ["Forbidden content leaked (stale version / injection)", String(rs.reduce((s, r) => s + r.leaks.length, 0))],

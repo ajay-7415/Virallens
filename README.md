@@ -66,8 +66,14 @@ apps/api  Express 5 + TypeScript    node:sqlite (WAL, FTS5, secure_delete); all 
    per-request nonce. The model has no tools.
 4. The model returns JSON: `{status, answer, citations[{source, quote}]}`.
 5. The server checks every quote against its source (`finalize` → `quoteInSource` in
-   `rag/answer.ts`). Quotes that don't match are flagged. If **no** citation matches, the
-   whole answer is marked **unverified** and never shown as fact.
+   `rag/answer.ts`). Quotes that don't match are flagged.
+6. A quote can exist and still not support the sentence citing it. So the fast model then
+   judges each cited sentence against its verified quotes only (`checkSupport`): no
+   document, question or history, with claims and quotes in nonce-delimited blocks. A
+   citation judged unsupported is shown as "Doesn't back claim". If the check fails, the
+   answer falls back to the quote check alone and is never labelled as support-checked.
+7. If **no** citation is both found and not judged unsupported, the whole answer is marked
+   **unverified** and never shown as fact.
 
 ## Decisions and trade-offs
 
@@ -103,6 +109,12 @@ one they need to check.
 - **Streaming tokens.** It can't coexist with checking citations before an answer is shown.
 - **An original-file viewer.** We don't keep originals (see above).
 - **Multi-node deployment.** SQLite and in-memory vectors are deliberately single-node.
+- **A reranker.** A cross-encoder or LLM reranker reorders retrieved passages, so it only
+  helps when the right passage is retrieved but ranked too low to be used. The eval
+  measures exactly that (recall@12), and it shows no such misses on our golden set (see
+  [`docs/eval.md`](docs/eval.md)). A reranker would add a model call and latency per question
+  to fix a problem we can't yet observe. If recall drops on real documents, it's the
+  next lever.
 
 ## Biggest risks
 
@@ -112,10 +124,12 @@ one they need to check.
    extraction and its tests.
 2. **A verified quote proves the source says it, not that the sentence citing it follows from it.**
    Verification is existence, not entailment: the model could cite a real quote that doesn't
-   support its claim. We narrow this by flagging every substantive sentence that carries no
-   citation ("no source" in the UI) and by showing each quote in context, so checking takes
-   one click. A per-claim entailment check with a second model is the next step. We left it
-   out of v1 because it doubles latency and cost, and a checker model has its own error rate.
+   support its claim. A second, model-based check now judges each cited sentence against its
+   quotes and flags unsupported ones ("Doesn't back claim"), and every substantive sentence
+   with no citation is flagged "no source". The checker is itself a model with an error
+   rate, so it can only *withhold* trust, never grant it: a quote it calls supporting must
+   still pass the deterministic word-for-word check. It costs one extra fast-model call per
+   answer. When it can't run, the citation reads as unchecked, never as passed.
 3. **Prompt injection in uploaded documents.** Delimiters, no tools, no links or images
    in answers, and a warning flag reduce the risk but don't remove it. The injection
    detector is regex-only, and hidden or white text in PDFs isn't detected yet.
