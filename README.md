@@ -108,7 +108,9 @@ streams, and streaming feels faster. But our users said a wrong answer is worse 
 and a model saying "[1]" proves nothing. DocLens makes the model hand back a verbatim quote
 for each claim, looks for that quote in the stored passage, and only then shows the
 answer, with a Verified or Not verified badge on every source. A changed figure never
-passes. An answer with no verifiable source is collapsed behind a warning. That costs a
+passes. An answer with no verifiable source is still shown, so the user can see what the
+model said, but it's fenced off and labelled "Unverified" under a warning. It's never shown
+the way a verified answer is. That costs a
 couple of seconds of waiting. In return, the user can tell an answer they can act on from
 one they need to check.
 

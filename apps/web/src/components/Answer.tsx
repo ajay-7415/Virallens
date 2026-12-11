@@ -16,7 +16,6 @@ import { Icon, Modal, Spinner, cx, formatPages } from "./ui";
  */
 export function Answer({ message }: { message: Message }) {
   const [active, setActive] = useState<Citation | null>(null);
-  const [showUnverified, setShowUnverified] = useState(false);
   const byN = new Map(message.citations.map((c) => [c.n, c]));
 
   const md = message.content
@@ -70,12 +69,15 @@ export function Answer({ message }: { message: Message }) {
   return (
     <div className="space-y-3">
       <StatusBanner status={message.status} />
-      {message.status === "unverified" && !showUnverified ? (
-        <button type="button" onClick={() => setShowUnverified(true)} className="text-sm font-medium text-amber-800 underline">
-          Show the unverified answer anyway
-        </button>
-      ) : message.status === "redacted" ? (
+      {message.status === "redacted" ? (
         <p className="text-sm italic text-slate-500">{message.content}</p>
+      ) : message.status === "unverified" ? (
+        // Shown, never as fact: fenced off under the warning banner so it can't be
+        // mistaken for a verified answer, with every source marked as it checked out.
+        <div className="rounded-lg border border-dashed border-red-300 bg-red-50/40 px-3 py-2" aria-label="Unverified answer">
+          <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-red-700">Unverified</div>
+          {body}
+        </div>
       ) : (
         body
       )}
@@ -156,7 +158,7 @@ function StatusBanner({ status }: { status: Message["status"] }) {
     partial: ["bg-amber-50 text-amber-900 ring-amber-200", "Only partly answered by your documents. See what's missing below.", "warn"],
     unverified: [
       "bg-red-50 text-red-800 ring-red-200",
-      "We couldn't verify this answer: none of its quotes were found in your documents. Don't rely on it.",
+      "We couldn't verify this answer: none of its quotes was found in your documents and backed its claim. Check the sources before relying on it.",
       "warn",
     ],
     error: ["bg-red-50 text-red-800 ring-red-200", "The answer couldn't be generated.", "warn"],

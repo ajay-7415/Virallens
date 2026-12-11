@@ -12,7 +12,7 @@ import type { Retrieved } from "./retrieve.js";
  * markers, and for each marker the source passage id plus a VERBATIM quote.
  * We then check every quote against the stored passage text. A citation the
  * server can't find in the source is marked unverified; an answer with no
- * verified citation is shown as unverified (collapsed behind a warning), not as fact.
+ * verified citation is shown as unverified (fenced off under a warning), not as fact.
  *
  * Why not stream? A half-streamed answer can't be verified, and our users
  * said a wrong answer is worse than none. We trade ~2s of perceived latency

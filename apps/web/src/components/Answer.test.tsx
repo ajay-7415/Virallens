@@ -4,7 +4,7 @@
  * link or image would be an exfiltration channel (the URL leaks data on load or
  * on click). These tests pin that the answer renderer never produces one.
  */
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Citation, Message } from "@/lib/types";
 import { Answer } from "./Answer";
@@ -143,14 +143,18 @@ describe("Answer: citation markers", () => {
 });
 
 describe("Answer: statuses", () => {
-  it("hides an unverified answer behind 'Show the unverified answer anyway'", () => {
-    const { container } = render(<Answer message={msg("Secretly invented claim.", { status: "unverified" })} />);
+  it("shows an unverified answer, but fenced off as unverified under a warning, never as fact", () => {
+    const { container } = render(<Answer message={msg("Possibly invented claim.", { status: "unverified" })} />);
     expect(screen.getByText(/couldn't verify this answer/)).toBeInTheDocument();
-    expect(container).not.toHaveTextContent("Secretly invented claim.");
-    expect(container.querySelector(".prose-answer")).toBeNull();
+    const fence = screen.getByLabelText("Unverified answer");
+    expect(fence).toHaveTextContent("Unverified");
+    expect(fence.querySelector(".prose-answer")).toHaveTextContent("Possibly invented claim.");
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: "Show the unverified answer anyway" }));
-    expect(container.querySelector(".prose-answer")).toHaveTextContent("Secretly invented claim.");
+  it("doesn't fence off a verified answer", () => {
+    render(<Answer message={msg("Backed claim.", { status: "answered" })} />);
+    expect(screen.queryByLabelText("Unverified answer")).toBeNull();
+    expect(screen.queryByText(/couldn't verify this answer/)).toBeNull();
   });
 
   it("renders a redacted answer as plain text, never as markdown", () => {
